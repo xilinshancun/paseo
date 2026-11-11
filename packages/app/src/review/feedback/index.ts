@@ -1,4 +1,5 @@
 import type { ComposerAttachment } from "@/attachments/types";
+import type { ComposerSendResult } from "@/composer/submit";
 import type { ReviewDraftComment } from "../state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 
@@ -15,7 +16,10 @@ export interface ReviewFeedbackSnapshot {
 }
 export interface ReviewFeedbackPorts {
   read: () => ReviewFeedbackSnapshot;
-  send: (recipient: FeedbackRecipient, attachment: FeedbackAttachment) => Promise<void>;
+  send: (
+    recipient: FeedbackRecipient,
+    attachment: FeedbackAttachment,
+  ) => Promise<ComposerSendResult>;
   clearSent: (comments: readonly ReviewDraftComment[]) => void;
   failedMessage: () => string;
 }
@@ -112,8 +116,8 @@ function createFeedbackView(
     workflow.changePhase({ kind: "sending", recipient, commentCount: attachment.commentCount });
     publish();
     try {
-      await ports.send(recipient, attachment);
-      ports.clearSent(sentComments);
+      const result = await ports.send(recipient, attachment);
+      if (!result?.canceled) ports.clearSent(sentComments);
       workflow.changePhase({ kind: "idle" });
     } catch (error) {
       workflow.changePhase({

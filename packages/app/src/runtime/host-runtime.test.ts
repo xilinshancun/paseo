@@ -3298,6 +3298,40 @@ describe("HostRuntimeStore", () => {
     useSessionStore.getState().clearSession(host.serverId);
   });
 
+  it("retains a canceled queued send without retrying it automatically", async () => {
+    const host = makeHost({ serverId: "srv_canceled_queue_drain" });
+    const fakeClient = new FakeDaemonClient();
+    const send = fakeClient.sendAgentMessage.bind(fakeClient);
+    fakeClient.sendAgentMessage = async (...args) => {
+      await send(...args);
+      return { canceled: true };
+    };
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_canceled_queue_drain",
+      },
+    });
+    const sessionStore = useSessionStore.getState();
+    sessionStore.initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
+    const queued = { id: "first", text: "retry on request", attachments: [] };
+    sessionStore.setQueuedMessages(host.serverId, new Map([["agent", [queued]]]));
+    store.drainQueuedAgentMessage(host.serverId, "agent");
+    await fakeClient.waitForSentMessages(1);
+    await vi.waitFor(() => {
+      expect(
+        useSessionStore.getState().sessions[host.serverId]?.queuedMessages.get("agent"),
+      ).toEqual([queued]);
+    });
+    expect(fakeClient.sentAgentMessages).toHaveLength(1);
+    sessionStore.clearSession(host.serverId);
+  });
+
   it("drains a queued message as a steer so a turn the agent just started is not interrupted", async () => {
     const host = makeHost({ serverId: "srv_steer_queue_drain" });
     const fakeClient = new FakeDaemonClient();

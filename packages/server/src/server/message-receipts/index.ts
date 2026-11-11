@@ -1,3 +1,4 @@
+import { TurnStartCanceledError } from "../agent/turn-start-canceled-error.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { writeJsonFileAtomic } from "../atomic-file.js";
 const ReceiptSchema = z.object({
   fingerprint: z.string(),
   state: z.enum(["pending", "completed"]),
+  canceled: z.boolean().optional(),
   agentId: z.string(),
 });
 interface SendMessageInput {
@@ -44,6 +46,7 @@ export class MessageReceipts {
     const existing = await readReceipt(file);
     if (existing) {
       if (existing.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
+      if (existing.canceled) throw new TurnStartCanceledError();
       if (existing.state === "completed") return;
       // A provider may have accepted the message before its receipt was committed.
       throw new Error("agent_request_outcome_unknown");
@@ -51,7 +54,16 @@ export class MessageReceipts {
     await input.prepare?.();
     const receipt = { fingerprint, agentId: input.agentId };
     await writeJsonFileAtomic(file, { ...receipt, state: "pending" });
-    await input.send();
+    try {
+      await input.send();
+    } catch (error) {
+      if (error instanceof TurnStartCanceledError) {
+        // Terminal even though no native turn ran. Older daemons also recognize
+        // completed receipts and will not replay this canceled message.
+        await writeJsonFileAtomic(file, { ...receipt, state: "completed", canceled: true });
+      }
+      throw error;
+    }
     await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
   }
 }

@@ -19,6 +19,7 @@ import { createUserMessage, generateMessageId, type UserMessageItem } from "@/ty
 import type { MessageSubmissionRejectionOutcome } from "@/composer/submission/model";
 import type { PickedImageAttachmentInput } from "@/hooks/image-attachment-picker";
 import { i18n } from "@/i18n/i18next";
+import type { ComposerSendResult } from "./submit";
 
 export interface QueuedComposerMessage {
   id: string;
@@ -55,7 +56,7 @@ export interface ComposerSendClient {
       images: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
     },
-  ) => Promise<unknown>;
+  ) => Promise<ComposerSendResult>;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: {
@@ -201,7 +202,7 @@ export interface DispatchComposerAgentMessageInput {
 
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
-): Promise<void> {
+): Promise<ComposerSendResult> {
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
@@ -219,12 +220,16 @@ export async function dispatchComposerAgentMessage(
   input.submission.begin(input.agentId, userMessage);
   try {
     const imagesData = await input.encodeImages(wirePayload.images);
-    await input.client.sendAgentMessage(input.agentId, input.text, {
+    const result = await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       images: imagesData ?? [],
       attachments: wirePayload.attachments,
     });
+    if (result?.canceled) {
+      input.submission.reject(input.agentId, clientMessageId);
+      return { canceled: true };
+    }
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
     input.submission.reject(input.agentId, clientMessageId);
@@ -295,13 +300,17 @@ export interface SendQueuedComposerMessageNowInput {
   agentId: string;
   messageId: string;
   queue: QueueWriter;
-  submitMessage: (input: { text: string; attachments: ComposerAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    text: string;
+    attachments: ComposerAttachment[];
+  }) => Promise<ComposerSendResult>;
   failedToSendMessage?: string;
 }
 
 export type SendQueuedComposerMessageNowResult =
   | { status: "missing" }
   | { status: "submitted" }
+  | { status: "canceled" }
   | { status: "failed"; errorMessage: string };
 
 export async function sendQueuedComposerMessageNow(
@@ -318,7 +327,15 @@ export async function sendQueuedComposerMessageNow(
     return next;
   });
   try {
-    await input.submitMessage({ text: item.text, attachments: item.attachments });
+    const result = await input.submitMessage({ text: item.text, attachments: item.attachments });
+    if (result?.canceled) {
+      input.queue.write((prev) => {
+        const next = new Map(prev);
+        next.set(input.agentId, [item, ...(prev.get(input.agentId) ?? [])]);
+        return next;
+      });
+      return { status: "canceled" };
+    }
     return { status: "submitted" };
   } catch (error) {
     input.queue.write((prev) => {

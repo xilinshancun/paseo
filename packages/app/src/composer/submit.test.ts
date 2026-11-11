@@ -16,6 +16,95 @@ function createDeferredPromise<T>() {
 }
 
 describe("submitAgentInput", () => {
+  it.each([false, true])(
+    "settles cancellation and preserves newer draft=%s",
+    async (hasNewDraft) => {
+      const deferred = createDeferredPromise<{ canceled: boolean }>();
+      const originalAttachments = [{ id: "original-image" }];
+      let message = "original";
+      let attachments = originalAttachments;
+      const clearDraft = vi.fn();
+      const setSendError = vi.fn();
+      const onSubmitError = vi.fn();
+      const onCanceled = vi.fn();
+      const retainCanceledDraft = vi.fn();
+      const setIsProcessing = vi.fn();
+      const pending = submitAgentInput({
+        message,
+        attachments,
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage: () => deferred.promise,
+        clearDraft,
+        setUserInput: (next) => {
+          message = next;
+        },
+        setAttachments: (next) => {
+          attachments = next;
+        },
+        canRestoreDraft: () => message === "" && attachments.length === 0,
+        retainCanceledDraft,
+        setSendError,
+        setIsProcessing,
+        onSubmitError,
+        onCanceled,
+      });
+      expect(message).toBe("");
+      if (hasNewDraft) {
+        message = "new draft";
+        attachments = [{ id: "new-image" }];
+      }
+      deferred.resolve({ canceled: true });
+      await expect(pending).resolves.toBe("canceled");
+      expect(message).toBe(hasNewDraft ? "new draft" : "original");
+      expect(attachments).toEqual(hasNewDraft ? [{ id: "new-image" }] : originalAttachments);
+      expect(onCanceled).toHaveBeenCalledOnce();
+      expect(retainCanceledDraft.mock.calls).toEqual(
+        hasNewDraft ? [[{ message: "original", attachments: originalAttachments }]] : [],
+      );
+      expect(onSubmitError).not.toHaveBeenCalled();
+      expect(clearDraft).not.toHaveBeenCalled();
+      expect(setSendError.mock.calls).toEqual([[null]]);
+      expect(setIsProcessing).toHaveBeenLastCalledWith(false);
+    },
+  );
+
+  it.each(["text", "attachment"])(
+    "does not overwrite newer %s when a real send fails",
+    async (newContent) => {
+      const deferred = createDeferredPromise<void>();
+      let message = "original";
+      let attachments: { id: string }[] = [];
+      const setSendError = vi.fn();
+      const pending = submitAgentInput({
+        message,
+        attachments,
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage: () => deferred.promise,
+        clearDraft: vi.fn(),
+        setUserInput: (next) => {
+          message = next;
+        },
+        setAttachments: (next) => {
+          attachments = next;
+        },
+        canRestoreDraft: () => message === "" && attachments.length === 0,
+        setSendError,
+        setIsProcessing: vi.fn(),
+      });
+      if (newContent === "text") message = "new draft";
+      else attachments = [{ id: "new-image" }];
+      deferred.reject(new Error("connection lost"));
+      await expect(pending).resolves.toBe("failed");
+      expect(message).toBe(newContent === "text" ? "new draft" : "");
+      expect(attachments).toEqual(newContent === "attachment" ? [{ id: "new-image" }] : []);
+      expect(setSendError).toHaveBeenLastCalledWith("connection lost");
+    },
+  );
+
   it("clears the composer before an in-flight submit resolves", async () => {
     const deferred = createDeferredPromise<void>();
     const queueMessage = vi.fn();

@@ -107,3 +107,22 @@ describe("ProviderSubagentStore", () => {
     expect(page.hasOlder).toBe(false);
   });
 });
+
+test("recovered child history does not duplicate or overwrite live items with stable ids", () => {
+  const store = new ProviderSubagentStore();
+  store.apply("parent", "codex", {
+    type: "timeline",
+    id: "child",
+    item: { type: "assistant_message", messageId: "reply", text: "Current reply" },
+  });
+  store.apply("parent", "codex", {
+    type: "timeline",
+    id: "child",
+    source: "history",
+    item: { type: "assistant_message", messageId: "reply", text: "Old reply" },
+  });
+  expect(store.fetchTimeline("parent", "child").rows).toMatchObject([
+    { item: { text: "Current reply" } },
+  ]);
+  expect(store.fetchTimeline("parent", "child").rows).toHaveLength(1);
+});

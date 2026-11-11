@@ -118,6 +118,14 @@ function setup(agentIds: string[], unavailableIds: string[] = [], create = creat
 }
 
 describe("review feedback", () => {
+  it("retains review comments when the send is canceled", async () => {
+    const feedback = setup(["one"]);
+    feedback.ports.send = async () => ({ canceled: true });
+    await feedback.model.press();
+    expect(feedback.comments()).toEqual([makeComment("first")]);
+    expect(feedback.model.getState().phase).toEqual({ kind: "idle" });
+    expect(feedback.model.getState().canSend).toBe(true);
+  });
   it("counts only attached comments, freezes the sending count, and retains orphans", async () => {
     const feedback = setup(["one"], ["orphan"]);
     feedback.setComments([makeComment("first"), makeComment("orphan")]);

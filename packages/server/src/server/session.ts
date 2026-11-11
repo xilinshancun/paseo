@@ -1,3 +1,4 @@
+import { TurnStartCanceledError } from "./agent/turn-start-canceled-error.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import { AgentDirectory } from "./agent/directory.js";
@@ -8381,6 +8382,19 @@ export class Session {
       });
     } catch (error) {
       if (this.delivery.requestSignal.aborted) return;
+      if (error instanceof TurnStartCanceledError) {
+        this.emit({
+          type: "send_agent_message_response",
+          payload: {
+            requestId: msg.requestId,
+            agentId: resolved.agentId,
+            accepted: false,
+            canceled: true,
+            error: null,
+          },
+        });
+        return;
+      }
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");
       this.emit({
         type: "send_agent_message_response",

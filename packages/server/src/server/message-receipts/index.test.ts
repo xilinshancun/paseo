@@ -1,3 +1,4 @@
+import { TurnStartCanceledError } from "../agent/turn-start-canceled-error.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -73,5 +74,24 @@ test("failed local message preparation does not leave an ambiguous receipt", asy
   await new MessageReceipts(directory).send(input);
   available = false;
   await requests.send(input);
+  expect(sends).toBe(1);
+});
+
+test("a canceled preparation stays canceled after reconstruction without replaying", async () => {
+  const { requests, directory } = await fixture();
+  let sends = 0;
+  const input = {
+    agentId: "agent",
+    messageId: "canceled",
+    request: { text: "hello" },
+    send: async () => {
+      sends++;
+      throw new TurnStartCanceledError();
+    },
+  };
+  await expect(requests.send(input)).rejects.toBeInstanceOf(TurnStartCanceledError);
+  await expect(new MessageReceipts(directory).send(input)).rejects.toBeInstanceOf(
+    TurnStartCanceledError,
+  );
   expect(sends).toBe(1);
 });

@@ -683,3 +683,68 @@ test("session close disposes a provider that arrives from an in-flight reconnect
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("WebSocket preparation cancellation is non-error and an immediate resend runs exactly once", async () => {
+  const { createTestPaseoDaemon } = await import("../../test-utils/paseo-daemon.js");
+  const { DaemonClient } = await import("../../test-utils/daemon-client.js");
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let delayNext = true;
+  const appServer = createFakeCodexAppServer({
+    "thread/loaded/list": async () => {
+      if (delayNext) {
+        delayNext = false;
+        await delayed;
+      }
+      return { data: ["thread-1"] };
+    },
+  });
+  const provider = new ProcessExitCodexClient([appServer]);
+  provider.fetchCatalog = async () => ({
+    models: [{ id: "gpt-5.4", label: "GPT fixture", provider: "codex" }],
+    modes: [{ id: "auto", label: "Auto" }],
+  });
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { codex: provider },
+    pluginsEnabled: false,
+    relayEnabled: false,
+    mcpEnabled: false,
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({
+      provider: "codex",
+      cwd: daemon.paseoHome,
+      model: "gpt-5.4",
+    });
+    const sending = client.sendAgentMessage(agent.id, "Canceled prompt", {
+      messageId: "canceled-start",
+    });
+    await appServer.waitForRequest("thread/loaded/list");
+    await client.cancelAgent(agent.id);
+    await expect(sending).resolves.toEqual({ canceled: true });
+    expect(daemon.daemon.agentManager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    const next = client.sendAgentMessage(agent.id, "New prompt", { messageId: "new-start" });
+    release();
+    const nativeStart = await appServer.waitForTurnStart();
+    appServer.startsTurn({ threadId: String(nativeStart.threadId), turnId: "native-new" });
+    appServer.completeTurn();
+    await expect(next).resolves.not.toHaveProperty("canceled");
+    expect(appServer.requests().filter((r) => r.method === "turn/start")).toHaveLength(1);
+    const timeline = await client.fetchAgentTimeline(agent.id, { limit: 100 });
+    expect(
+      timeline.entries.some(
+        (e) => e.item.type === "assistant_message" && e.item.text.includes("[System Error]"),
+      ),
+    ).toBe(false);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)?.lastError).toBeUndefined();
+  } finally {
+    release();
+    await client.close();
+    await daemon.close();
+    appServer.assertNoErrors();
+  }
+}, 30_000);

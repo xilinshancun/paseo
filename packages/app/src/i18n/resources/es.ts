@@ -117,6 +117,8 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "Restaurar mensaje cancelado",
+    sendCanceled: "Cancelado",
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
       mobile: "Mensaje,@files,/commands",

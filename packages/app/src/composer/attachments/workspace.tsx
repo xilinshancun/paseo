@@ -36,7 +36,7 @@ interface OpenWorkspaceAttachmentInput {
 }
 
 interface CompleteSubmitInput {
-  result: "noop" | "queued" | "submitted" | "failed";
+  result: "noop" | "queued" | "submitted" | "canceled" | "failed";
   outgoingAttachments: readonly ComposerAttachment[];
 }
 
@@ -212,7 +212,7 @@ function useWorkspaceAttachmentBinding({
       if (result === "submitted") {
         clearSentAttachments(outgoingAttachments);
       }
-      if (result === "queued" || result === "submitted" || result === "failed") {
+      if (result !== "noop") {
         resetSuppression();
       }
     },

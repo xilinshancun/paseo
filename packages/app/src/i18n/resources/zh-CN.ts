@@ -116,6 +116,8 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "恢复已取消的消息",
+    sendCanceled: "已取消",
     placeholders: {
       desktop: "给 Agent 发消息，标记 @files，或使用 /commands 和 /skills",
       mobile: "发消息，@files，/commands",

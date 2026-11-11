@@ -117,6 +117,8 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "Restaurar mensagem cancelada",
+    sendCanceled: "Cancelado",
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
       mobile: "Mensagem, @files, /commands",

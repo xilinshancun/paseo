@@ -8029,6 +8029,46 @@ test.each([false, true])(
   },
 );
 
+test.each([
+  { accepted: false, error: null, canceled: true, expected: { canceled: true } },
+  { accepted: true, error: null, expected: {} },
+  {
+    accepted: true,
+    error: null,
+    deliveryStatus: "queued" as const,
+    expected: { deliveryStatus: "queued" },
+  },
+  { accepted: false, error: "authentication failed", expectedError: "authentication failed" },
+  { accepted: false, error: "connection lost", canceled: true, expectedError: "connection lost" },
+])(
+  "distinguishes a canceled send from acceptance and errors: %j",
+  async ({ expected, expectedError, ...payload }) => {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "cancel-send",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen();
+    await connecting;
+    const send = client.sendAgentMessage("recipient", "read-only test");
+    const request = parseSentFrame(transport.sent[0]);
+    const assertion = expectedError
+      ? expect(send).rejects.toThrow(expectedError)
+      : expect(send).resolves.toEqual(expected);
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "send_agent_message_response",
+        payload: { requestId: request.requestId, agentId: "recipient", ...payload },
+      }),
+    );
+    await assertion;
+  },
+);
+
 test("measures an outbound message in UTF-8 bytes against the daemon's message limit", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

@@ -12,6 +12,7 @@ export interface ForegroundTurnWaiter {
 
 type ForegroundRunStart =
   | { status: "pending" }
+  | { status: "canceled" }
   | { status: "started"; turnId: string }
   | { status: "failed"; error: string };
 

@@ -116,6 +116,8 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "استعادة الرسالة الملغاة",
+    sendCanceled: "تم الإلغاء",
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
       mobile: "الرسالة، @files ، /commands",

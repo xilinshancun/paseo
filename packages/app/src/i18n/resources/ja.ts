@@ -117,6 +117,8 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "キャンセルしたメッセージを復元",
+    sendCanceled: "キャンセル済み",
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
       mobile: "メッセージ、@ファイル、/コマンド",

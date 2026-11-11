@@ -112,6 +112,8 @@ export const en = {
     },
   },
   composer: {
+    restoreCanceled: "Restore canceled message",
+    sendCanceled: "Canceled",
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",

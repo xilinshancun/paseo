@@ -3867,7 +3867,7 @@ export class DaemonClient {
     agentId: string,
     text: string,
     options: SendMessageOptions = {},
-  ): Promise<{ deliveryStatus?: "queued" }> {
+  ): Promise<{ deliveryStatus?: "queued"; canceled?: boolean }> {
     if (
       options.sourceAgentId &&
       this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
@@ -3909,6 +3909,9 @@ export class DaemonClient {
         return msg.payload;
       },
     });
+    if (payload.canceled && !payload.error) {
+      return { canceled: true };
+    }
     if (!payload.accepted) {
       throw new Error(payload.error ?? "sendAgentMessage rejected");
     }
@@ -3919,7 +3922,7 @@ export class DaemonClient {
     agentId: string,
     text: string,
     options?: SendMessageOptions,
-  ): Promise<{ deliveryStatus?: "queued" }> {
+  ): Promise<{ deliveryStatus?: "queued"; canceled?: boolean }> {
     return this.sendAgentMessage(agentId, text, options);
   }
 

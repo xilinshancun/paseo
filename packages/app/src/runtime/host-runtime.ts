@@ -2583,7 +2583,7 @@ export class HostRuntimeStore {
       submitMessage: async ({ text, attachments }) => {
         const supportsForgeAttachments =
           useSessionStore.getState().sessions[serverId]?.serverInfo?.features?.forgeSearch === true;
-        await dispatchComposerAgentMessage({
+        return await dispatchComposerAgentMessage({
           client,
           agentId,
           text,

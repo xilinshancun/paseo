@@ -74,7 +74,7 @@ export function useReviewFeedback(input: {
           const { client: targetClient, sendBehavior } = live.current;
           if (!targetClient) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
           const activeTurnBehavior = sendBehavior === "steer" ? "steer" : "interrupt";
-          await dispatchComposerAgentMessage({
+          const result = await dispatchComposerAgentMessage({
             client: targetClient,
             agentId: recipient.agentId,
             text: i18n.t("review.feedback.prompt"),
@@ -90,6 +90,10 @@ export function useReviewFeedback(input: {
                   ).turnId ?? undefined)
                 : undefined,
           });
+          if (result?.canceled) {
+            live.current.toast.show(i18n.t("composer.sendCanceled"));
+            return result;
+          }
           live.current.toast.show(
             createElement(FeedbackSentMessage, {
               recipient,

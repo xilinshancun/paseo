@@ -117,6 +117,8 @@ export const ru: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "Восстановить отменённое сообщение",
+    sendCanceled: "Отменено",
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
       mobile: "Сообщение,@files,/commands",

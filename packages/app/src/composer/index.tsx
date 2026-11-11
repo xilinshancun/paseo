@@ -121,7 +121,7 @@ import { resolveActiveSendBehavior } from "./input/state";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
-import { submitAgentInput } from "@/composer/submit";
+import { submitAgentInput, type ComposerSendResult } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
@@ -1336,6 +1336,8 @@ function ComposerContentImpl({
     onOpenWorkspaceAttachment,
   });
   const setSelectedAttachments = onChangeAttachments;
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
@@ -1384,6 +1386,10 @@ function ComposerContentImpl({
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [sendCanceled, setSendCanceled] = useState(false);
+  const [canceledDrafts, setCanceledDrafts] = useState<
+    Array<{ agentId: string; message: string; attachments: ComposerAttachment[] }>
+  >([]);
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");
@@ -1484,7 +1490,7 @@ function ComposerContentImpl({
         text: string,
         attachments: ComposerAttachment[],
         activeTurnBehavior: "interrupt" | "steer",
-      ) => Promise<void>)
+      ) => Promise<ComposerSendResult>)
     | null
   >(null);
   const onSubmitMessageRef = useRef(onSubmitMessage);
@@ -1546,7 +1552,7 @@ function ComposerContentImpl({
       if (!sendAgentMessageRef.current) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      await sendAgentMessageRef.current(
+      return await sendAgentMessageRef.current(
         agentIdRef.current,
         text,
         submitAttachments,
@@ -1570,7 +1576,7 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      await dispatchComposerAgentMessage({
+      const result = await dispatchComposerAgentMessage({
         client,
         agentId: targetAgentId,
         text,
@@ -1589,7 +1595,8 @@ function ComposerContentImpl({
               ).turnId ?? undefined)
             : undefined,
       });
-      onAttentionPromptSend?.();
+      if (!result?.canceled) onAttentionPromptSend?.();
+      return result;
     };
   }, [appSettings.sendBehavior, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
 
@@ -1659,6 +1666,7 @@ function ComposerContentImpl({
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
+      setSendCanceled(false);
       const result = await submitAgentInput({
         message: outgoingMessage,
         attachments: outgoingAttachments,
@@ -1677,15 +1685,26 @@ function ComposerContentImpl({
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          return await submitMessage(submitText, submitAttachments);
         },
         clearDraft,
         setUserInput: replaceUserInput,
         setAttachments: (nextAttachments) => {
-          setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
+          const next = composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments);
+          attachmentsRef.current = next;
+          setSelectedAttachments(next);
         },
         setSendError,
         setIsProcessing,
+        canRestoreDraft: () =>
+          textSource.getSnapshot() === "" && attachmentsRef.current.length === 0,
+        retainCanceledDraft: ({ message, attachments: canceledAttachments }) => {
+          setCanceledDrafts((drafts) => [
+            ...drafts,
+            { agentId, message, attachments: canceledAttachments },
+          ]);
+        },
+        onCanceled: () => setSendCanceled(true),
         onSubmitError: (error) => {
           console.error("[AgentInput] Failed to send message:", error);
         },
@@ -1698,6 +1717,7 @@ function ComposerContentImpl({
     },
     [
       allowEmptySubmit,
+      agentId,
       beginSubmit,
       clearDraft,
       completeSubmit,
@@ -1708,6 +1728,7 @@ function ComposerContentImpl({
       replaceUserInput,
       submitBehavior,
       submitMessage,
+      textSource,
       t,
     ],
   );
@@ -1949,6 +1970,7 @@ function ComposerContentImpl({
   const handleSendQueuedNow = useCallback(
     async (id: string) => {
       if (!sendAgentMessageRef.current && !onSubmitMessageRef.current) return;
+      setSendCanceled(false);
       // Reuse the regular send path; server-side send atomically interrupts any active run.
       const result = await sendQueuedComposerMessageNow({
         agentId,
@@ -1960,6 +1982,9 @@ function ComposerContentImpl({
       });
       if (result.status === "failed") {
         setSendError(result.errorMessage);
+      } else if (result.status === "canceled") {
+        setSendError(null);
+        setSendCanceled(true);
       }
     },
     [agentId, queueWriter, submitMessage, t],
@@ -2404,15 +2429,55 @@ function ComposerContentImpl({
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const sendErrorNode = useMemo(
-    () =>
-      sendError ? (
+  const canceledDraft = canceledDrafts.find((draft) => draft.agentId === agentId);
+  const restoreCanceledDraft = useCallback(() => {
+    if (!canceledDraft || textSource.getSnapshot() !== "" || attachmentsRef.current.length > 0) {
+      return;
+    }
+    replaceUserInput(canceledDraft.message);
+    setSelectedAttachments(
+      composerWorkspaceAttachment.userAttachmentsOnly(canceledDraft.attachments),
+    );
+    setCanceledDrafts((drafts) => drafts.filter((draft) => draft !== canceledDraft));
+  }, [canceledDraft, replaceUserInput, setSelectedAttachments, textSource]);
+  const sendErrorNode = useMemo(() => {
+    if (sendError) {
+      return (
         <Text accessibilityRole="alert" style={styles.sendErrorText}>
           {sendError}
         </Text>
-      ) : null,
-    [sendError],
-  );
+      );
+    }
+    if (sendCanceled || canceledDraft) {
+      return (
+        <View>
+          <Text accessibilityLiveRegion="polite" style={styles.sendCanceledText}>
+            {t("composer.sendCanceled")}
+          </Text>
+          {canceledDraft ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("composer.restoreCanceled")}
+              disabled={hasText || attachments.length > 0 || isProcessing}
+              onPress={restoreCanceledDraft}
+            >
+              <Text style={styles.sendCanceledText}>{t("composer.restoreCanceled")}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      );
+    }
+    return null;
+  }, [
+    sendError,
+    sendCanceled,
+    canceledDraft,
+    hasText,
+    attachments.length,
+    isProcessing,
+    restoreCanceledDraft,
+    t,
+  ]);
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");
@@ -2691,6 +2756,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   sendErrorText: {
     color: theme.colors.palette.red[500],
+    fontSize: theme.fontSize.base,
+  },
+  sendCanceledText: {
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
 })) as unknown as Record<string, object>;

@@ -5096,6 +5096,7 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     requestId: z.string(),
     agentId: z.string(),
     accepted: z.boolean(),
+    canceled: z.boolean().optional(),
     deliveryStatus: z.literal("queued").optional(),
     error: z.string().nullable(),
   }),

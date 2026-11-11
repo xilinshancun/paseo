@@ -419,6 +419,24 @@ describe("pickAndPersistImages", () => {
 });
 
 describe("dispatchComposerAgentMessage", () => {
+  it("removes a canceled pending submission without accepting or throwing", async () => {
+    const client = createFakeSendClient();
+    client.sendAgentMessage = async () => ({ canceled: true });
+    const stream = createFakeStream();
+    const accept = vi.spyOn(stream, "accept");
+    await expect(
+      dispatchComposerAgentMessage({
+        client,
+        agentId: "agent",
+        text: "canceled prompt",
+        attachments: [],
+        encodeImages: async () => [],
+        submission: stream,
+      }),
+    ).resolves.toEqual({ canceled: true });
+    expect(accept).not.toHaveBeenCalled();
+    expect(stream.tail.get("agent") ?? []).toEqual([]);
+  });
   it("forwards the configured active-turn intent without provider capability checks", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
@@ -791,6 +809,22 @@ describe("editQueuedComposerMessage", () => {
 });
 
 describe("sendQueuedComposerMessageNow", () => {
+  it("retains a canceled queued message and its attachments for retry", async () => {
+    const item: QueuedComposerMessage = {
+      id: "msg-1",
+      text: "retry me",
+      attachments: [{ kind: "image", metadata: imageMetadata }],
+    };
+    const queue = createFakeQueue(new Map([["agent", [item]]]));
+    const result = await sendQueuedComposerMessageNow({
+      agentId: "agent",
+      messageId: item.id,
+      queue,
+      submitMessage: async () => ({ canceled: true }),
+    });
+    expect(result).toEqual({ status: "canceled" });
+    expect(queue.state.get("agent")).toEqual([item]);
+  });
   it("returns missing without submitting when the message id is gone", async () => {
     const queue = createFakeQueue();
     const submitted: Array<{ text: string; attachments: ComposerAttachment[] }> = [];

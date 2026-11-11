@@ -47,6 +47,8 @@ export type ProviderSubagentInputEvent =
       id: string;
       item: AgentTimelineItem;
       timestamp?: string;
+      /** Recovered snapshots must not append to or replace newer live items. */
+      source?: "history";
     }
   | { type: "remove"; id: string };
 
@@ -75,9 +77,17 @@ function stickyField<T>(next: T | undefined, previous: T | null | undefined): T 
   return next === undefined ? (previous ?? null) : next;
 }
 
+function itemIdentity(item: AgentTimelineItem, timestamp?: string): string | null {
+  if (item.type === "tool_call") return `tool/${item.callId}`;
+  if ((item.type === "assistant_message" || item.type === "user_message") && item.messageId)
+    return `${item.type}/${item.messageId}`;
+  return timestamp ? `${timestamp}/${JSON.stringify(item)}` : null;
+}
+
 export class ProviderSubagentStore {
   private readonly descriptors = new Map<string, ProviderSubagentDescriptor>();
   private readonly timelines = new InMemoryAgentTimelineStore();
+  private readonly itemSequences = new Map<string, Map<string, number>>();
 
   apply(
     parentAgentId: string,
@@ -88,6 +98,7 @@ export class ProviderSubagentStore {
     if (event.type === "remove") {
       this.descriptors.delete(key);
       this.timelines.delete(key);
+      this.itemSequences.delete(key);
       return { type: "remove", parentAgentId, subagentId: event.id };
     }
 
@@ -95,9 +106,7 @@ export class ProviderSubagentStore {
       if (!this.timelines.has(key)) {
         this.timelines.initialize(key);
       }
-      const row = this.timelines.append(key, limitAgentTimelineItemContent(event.item), {
-        timestamp: event.timestamp,
-      });
+      const row = this.mergeTimelineItem(key, event);
       return {
         type: "timeline",
         parentAgentId,
@@ -131,6 +140,32 @@ export class ProviderSubagentStore {
     return { type: "upsert", subagent };
   }
 
+  private mergeTimelineItem(
+    key: string,
+    event: Extract<ProviderSubagentInputEvent, { type: "timeline" }>,
+  ): AgentTimelineRow {
+    const identity = itemIdentity(event.item, event.timestamp);
+    let sequences = this.itemSequences.get(key);
+    if (!sequences) {
+      sequences = new Map();
+      this.itemSequences.set(key, sequences);
+    }
+    const previousSeq = identity ? sequences.get(identity) : undefined;
+    const existing =
+      event.source === "history" && previousSeq !== undefined
+        ? this.timelines
+            .getRows(key)
+            .find((row) => row.seqStart <= previousSeq && row.seqEnd >= previousSeq)
+        : undefined;
+    const row = existing
+      ? { ...existing, seq: existing.seqEnd }
+      : this.timelines.append(key, limitAgentTimelineItemContent(event.item), {
+          timestamp: event.timestamp,
+        });
+    if (identity) sequences.set(identity, row.seq);
+    return row;
+  }
+
   list(parentAgentId: string): ProviderSubagentDescriptor[] {
     return [...this.descriptors.values()]
       .filter((subagent) => subagent.parentAgentId === parentAgentId)
@@ -159,6 +194,7 @@ export class ProviderSubagentStore {
       const key = storeKey(parentAgentId, subagent.id);
       this.descriptors.delete(key);
       this.timelines.delete(key);
+      this.itemSequences.delete(key);
       events.push({ type: "remove", parentAgentId, subagentId: subagent.id });
     }
     return events;

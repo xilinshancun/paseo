@@ -116,6 +116,8 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    restoreCanceled: "취소된 메시지 복원",
+    sendCanceled: "취소됨",
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
       mobile: "메시지, @files, /commands",

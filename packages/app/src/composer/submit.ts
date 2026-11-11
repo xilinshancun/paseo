@@ -1,6 +1,7 @@
 import { i18n } from "@/i18n/i18next";
 
-export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
+export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "canceled" | "failed";
+export type ComposerSendResult = void | { canceled?: boolean };
 
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
@@ -12,12 +13,18 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   isAgentRunning: boolean;
   canSubmit: boolean;
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
-  submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    message: string;
+    attachments: TAttachment[];
+  }) => Promise<ComposerSendResult>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   setSendError: (message: string | null) => void;
   setIsProcessing: (isProcessing: boolean) => void;
+  canRestoreDraft?: () => boolean;
+  retainCanceledDraft?: (input: { message: string; attachments: TAttachment[] }) => void;
+  onCanceled?: () => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
 }
@@ -60,22 +67,44 @@ export async function submitAgentInput<TAttachment>(
   input.setIsProcessing(true);
 
   try {
-    await input.submitMessage({ message: trimmedMessage, attachments });
-    input.clearDraft("sent");
-    input.setIsProcessing(false);
+    const result = await input.submitMessage({ message: trimmedMessage, attachments });
+    if (result?.canceled) {
+      restoreSubmittedDraft(input, true);
+      input.onCanceled?.();
+      return "canceled";
+    }
+    if (!shouldClearOnSubmit || canRestoreSubmittedDraft(input)) {
+      input.clearDraft("sent");
+    }
     return "submitted";
   } catch (error) {
     input.onSubmitError?.(error);
-    if (shouldClearOnSubmit) {
-      input.setUserInput(trimmedMessage);
-      input.setAttachments(attachments);
-    }
+    restoreSubmittedDraft(input, false);
     input.setSendError(
       error instanceof Error
         ? error.message
         : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
     );
-    input.setIsProcessing(false);
     return "failed";
+  } finally {
+    input.setIsProcessing(false);
+  }
+}
+
+function canRestoreSubmittedDraft<TAttachment>(input: AgentInputSubmitActionInput<TAttachment>) {
+  return input.canRestoreDraft?.() ?? true;
+}
+
+function restoreSubmittedDraft<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  canceled: boolean,
+): void {
+  if (input.submitBehavior === "preserve-and-lock") return;
+  const message = input.message.trim();
+  if (canRestoreSubmittedDraft(input)) {
+    input.setUserInput(message);
+    input.setAttachments(input.attachments);
+  } else if (canceled) {
+    input.retainCanceledDraft?.({ message, attachments: input.attachments });
   }
 }

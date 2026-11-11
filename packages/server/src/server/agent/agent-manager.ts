@@ -1,3 +1,4 @@
+import { TurnStartCanceledError } from "./turn-start-canceled-error.js";
 import type { AttachedAgentTool, PluginAgentToolsRuntime } from "../plugins/agent-tools.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
@@ -2734,6 +2735,15 @@ export class AgentManager {
       if (pendingRun.settled) {
         throw error;
       }
+      if (error instanceof TurnStartCanceledError) {
+        this.runs.settleForegroundStart(pendingRun, { status: "canceled" });
+        agent.pendingReplacement = false;
+        agent.lifecycle = "idle";
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        this.touchUpdatedAt(agent);
+        this.emitState(agent);
+        throw error;
+      }
       if (isStaleProviderSessionError(error)) {
         this.runs.settleForegroundStart(pendingRun, { status: "failed", error: error.message });
         agent.pendingReplacement = false;
@@ -2825,13 +2835,23 @@ export class AgentManager {
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
       let turnStream: ReturnType<AgentRunState["createTurnStream"]> | null = null;
-      turnId = await this.startPendingForegroundTurn({
-        agent,
-        agentId,
-        pendingRun,
-        prompt,
-        options,
-      });
+      try {
+        turnId = await this.startPendingForegroundTurn({
+          agent,
+          agentId,
+          pendingRun,
+          prompt,
+          options,
+        });
+      } catch (error) {
+        if (!(error instanceof TurnStartCanceledError)) throw error;
+        yield {
+          type: "turn_canceled",
+          provider: agent.provider,
+          reason: "interrupted",
+        } satisfies AgentStreamEvent;
+        return;
+      }
 
       if (isReplacement) {
         agent.pendingReplacement = false;
@@ -3259,6 +3279,12 @@ export class AgentManager {
       }
 
       const checkCurrentState = () => {
+        // Observe this send's start even after cancellation removes it or a resend
+        // replaces the tracked run.
+        if (pendingRun?.start.status === "canceled") {
+          finishErr(new TurnStartCanceledError());
+          return true;
+        }
         const current = this.getAgent(agentId);
         if (!current) {
           finishErr(new Error(`Agent ${agentId} not found`));

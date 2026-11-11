@@ -1,3 +1,4 @@
+import { TurnStartCanceledError } from "../turn-start-canceled-error.js";
 import { describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -2207,6 +2208,13 @@ describe("Codex app-server provider", () => {
       appServer.completeTurn({ threadId: "saved-thread" });
       await run;
 
+      const hasChildReply = () =>
+        codex.manager
+          .fetchProviderSubagentTimeline(codex.agentId, "child-thread")
+          .rows.some(
+            (row) => row.item.type === "assistant_message" && row.item.text === "Child replied.",
+          );
+      await expect.poll(hasChildReply).toBe(true);
       const toolCalls = codex.manager
         .getTimeline(codex.agentId)
         .filter((item) => item.type === "tool_call");
@@ -4793,6 +4801,7 @@ describe("Codex app-server provider", () => {
       async () => appServer.child,
     );
     const resultPromise = session.run("Start after the delayed thread.");
+    const canceled = expect(resultPromise).rejects.toBeInstanceOf(TurnStartCanceledError);
 
     try {
       await appServer.waitForRequest("thread/start");
@@ -4802,24 +4811,17 @@ describe("Codex app-server provider", () => {
         return undefined;
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(interruptSettled).toBe(false);
-
-      threadStart.resolve({ thread: { id: "thread-1" } });
+      expect(interruptSettled).toBe(true);
+      await canceled;
       await expect(interruptPromise).resolves.toBeUndefined();
-      await expect(resultPromise).rejects.toThrow("interrupted before reaching Codex");
+      threadStart.resolve({ thread: { id: "thread-1" } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(appServer.requests()).not.toContainEqual(
         expect.objectContaining({ method: "turn/start" }),
       );
       appServer.assertNoErrors();
     } finally {
       threadStart.resolve({ thread: { id: "thread-1" } });
-      const nativeStart = await appServer.waitForTurnStart().catch(() => null);
-      if (nativeStart) {
-        appServer.startsTurn({ threadId: "thread-1", turnId: "cleanup-turn" });
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        appServer.completeTurn();
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
       await resultPromise.catch(() => undefined);
       await session.close();
     }
@@ -7826,5 +7828,251 @@ test("publishes a materialized image before dispatching the following turn compl
     expect(existsSync(markdownImageSource(imageEvent.item.text))).toBe(true);
   } finally {
     await session.close();
+  }
+});
+
+test("immediately resends after cancellation without a late native start or interrupt", async () => {
+  const thread = deferred<{ thread: { id: string } }>();
+  const app = createFakeCodexAppServer({ "thread/start": () => thread.promise });
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => app.child,
+  );
+  try {
+    const first = session.startTurn("Canceled prompt");
+    const rejected = expect(first).rejects.toBeInstanceOf(TurnStartCanceledError);
+    await app.waitForRequest("thread/start");
+    await session.interrupt();
+    await rejected;
+    const next = session.startTurn("New prompt");
+    thread.resolve({ thread: { id: "thread-1" } });
+    await next;
+    const starts = app.requests().filter((r) => r.method === "turn/start");
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({
+      params: { input: [{ type: "text", text: "New prompt" }] },
+    });
+    expect(app.requests().some((r) => r.method === "turn/interrupt")).toBe(false);
+  } finally {
+    thread.resolve({ thread: { id: "thread-1" } });
+    await session.close();
+    app.assertNoErrors();
+  }
+});
+
+test("sends without reading 1541 history items, then loads all 16 pages for browsing and rewind", async () => {
+  const turns = Array.from({ length: 1541 }, (_, i) => ({
+    id: `old-turn-${i}`,
+    items: [
+      {
+        type: "userMessage",
+        id: `old-user-${i}`,
+        content: [{ type: "inputText", text: `Message ${i}` }],
+      },
+    ],
+  }));
+  const app = createFakeCodexAppServer(
+    fakeCodexThreadHistory({
+      saved: { historyMode: "paginated", turns },
+      "forked-thread": { historyMode: "paginated", turns: turns.slice(0, 1540) },
+    }),
+  );
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    { sessionId: "saved" },
+    createTestLogger(),
+    async () => app.child,
+  );
+  try {
+    await session.startTurn("Start now");
+    expect(
+      app.requests().filter((r) => r.method === "thread/read" || r.method === "thread/items/list"),
+    ).toEqual([]);
+    app.completeTurn({ threadId: "saved" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const history: AgentStreamEvent[] = [];
+    for await (const event of session.streamHistory()) history.push(event);
+    expect(history.filter((e) => e.type === "timeline")).toHaveLength(1541);
+    expect(app.requests().filter((r) => r.method === "thread/items/list")).toHaveLength(16);
+    await session.revertConversation({ messageId: "old-user-1540" });
+    expect(app.requests().find((r) => r.method === "thread/fork")).toMatchObject({
+      params: { threadId: "saved", beforeTurnId: "old-turn-1540" },
+    });
+  } finally {
+    await session.close();
+    app.assertNoErrors();
+  }
+});
+
+test("recovers old child routes on demand without blocking a root send or replacing live child state", async () => {
+  const childHistory = deferred<unknown>();
+  const histories = fakeCodexThreadHistory({
+    saved: {
+      turns: [
+        {
+          id: "old",
+          items: [
+            {
+              type: "subAgentActivity",
+              id: "spawn-old",
+              kind: "started",
+              agentThreadId: "old-child",
+              agentPath: "/root/old-child",
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const app = createFakeCodexAppServer({
+    ...histories,
+    "thread/read": (params) => {
+      if ((params as { threadId: string }).threadId === "old-child") return childHistory.promise;
+      return histories["thread/read"](params);
+    },
+  });
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    { sessionId: "saved" },
+    createTestLogger(),
+    async () => app.child,
+  );
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((e) => events.push(e));
+  try {
+    await session.connect();
+    expect(app.requests().some((r) => r.method === "thread/read")).toBe(false);
+    app.says({ threadId: "old-child", itemId: "live-old", text: "Buffered live reply" });
+    await expect.poll(() => app.requests().some((r) => r.method === "thread/read")).toBe(true);
+    // Root submission remains independent of the blocked child history read.
+    await session.startTurn("Root must start");
+    app.startsTurn({ threadId: "old-child", turnId: "child-now" });
+    app.says({ threadId: "old-child", itemId: "live-new", text: "Newer live reply" });
+    await expect
+      .poll(() =>
+        events.some(
+          (e) =>
+            e.type === "provider_subagent" &&
+            e.event.type === "timeline" &&
+            e.event.item.type === "assistant_message" &&
+            e.event.item.text === "Newer live reply",
+        ),
+      )
+      .toBe(true);
+    childHistory.resolve({
+      thread: {
+        turns: [
+          {
+            id: "child-before",
+            items: [{ type: "agentMessage", id: "live-new", text: "Stale reply" }],
+          },
+        ],
+      },
+    });
+    await expect
+      .poll(() =>
+        events.some(
+          (e) =>
+            e.type === "provider_subagent" &&
+            e.event.type === "timeline" &&
+            e.event.item.type === "assistant_message" &&
+            e.event.item.text === "Buffered live reply",
+        ),
+      )
+      .toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "provider_subagent" &&
+          e.event.type === "timeline" &&
+          e.event.item.type === "assistant_message" &&
+          e.event.item.text === "Stale reply",
+      ),
+    ).toBe(false);
+    const states = events.filter(
+      (e) => e.type === "provider_subagent" && e.event.type === "upsert",
+    );
+    expect(states.at(-1)).toMatchObject({ event: { id: "old-child", status: "running" } });
+  } finally {
+    childHistory.resolve({ thread: { turns: [] } });
+    await session.close();
+    app.assertNoErrors();
+  }
+});
+
+test("a late already-idle interrupt response cannot clear the immediately following native turn", async () => {
+  const oldInterrupt = deferred<unknown>();
+  let interrupts = 0;
+  const app = createFakeCodexAppServer({
+    "turn/interrupt": () => (++interrupts === 1 ? oldInterrupt.promise : {}),
+  });
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    null,
+    createTestLogger(),
+    async () => app.child,
+  );
+  try {
+    await session.startTurn("old");
+    app.startsTurn({ threadId: "thread-1", turnId: "native-old" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const cancel = session.interrupt();
+    await app.waitForRequest("turn/interrupt");
+    app.completeTurn({ status: "interrupted" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await session.startTurn("new");
+    app.startsTurn({ threadId: "thread-1", turnId: "native-new" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    oldInterrupt.resolve({
+      __jsonRpcError: { code: -32600, message: "no active turn to interrupt" },
+    });
+    await cancel;
+    await session.interrupt();
+    expect(app.requests().filter((r) => r.method === "turn/interrupt")).toMatchObject([
+      { params: { turnId: "native-old" } },
+      { params: { turnId: "native-new" } },
+    ]);
+  } finally {
+    oldInterrupt.resolve({});
+    await session.close();
+    app.assertNoErrors();
+  }
+});
+
+test("keeps child activity when its launch is absent from recovered history", async () => {
+  const app = createFakeCodexAppServer();
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    { sessionId: "saved" },
+    createTestLogger(),
+    async () => app.child,
+  );
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  try {
+    await session.connect();
+    app.completesSubAgentActivity({
+      parentThreadId: "saved",
+      threadId: "child-without-launch",
+      callId: "interaction",
+      kind: "interacted",
+      agentPath: "/root/child",
+    });
+    await expect
+      .poll(() =>
+        events.some(
+          (event) =>
+            event.type === "timeline" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "interaction",
+        ),
+      )
+      .toBe(true);
+    expect(app.requests().some((request) => request.method === "thread/read")).toBe(true);
+  } finally {
+    await session.close();
+    app.assertNoErrors();
   }
 });

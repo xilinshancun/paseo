@@ -42,7 +42,11 @@ When live delivery detects a sequence gap, the app fetches `direction: "after"`.
 responds with `hasNewer: true`, the app immediately fetches the next page from `endCursor`. Gap
 recovery is complete only when `hasNewer: false`.
 
-Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
+On a cold daemon, serving the first page and accepting a new prompt can both wait for the same
+provider replay. The client allows for that replay before the turn-start deadline. Keep the app's
+initialization watchdog longer than one history request and refresh it after each catch-up page.
+On reconnect, visible chats take priority and hidden tabs start at most two initial catch-ups at
+once so restoring a workspace does not start every provider session together.
 
 Opening or resuming an agent fetches one bounded latest tail page. Older history remains
 user-driven by scrolling upward.

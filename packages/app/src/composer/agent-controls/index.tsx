@@ -129,6 +129,7 @@ interface ControlledAgentControlsProps {
   onRetryModelProvider?: (provider: AgentProvider) => void;
   isRetryingModelProvider?: boolean;
   modeControl?: AgentModeControlValue | null;
+  modelSelectorAgentId?: string;
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
 }
@@ -500,6 +501,7 @@ function ControlledAgentControls({
   onRetryModelProvider,
   isRetryingModelProvider = false,
   modeControl,
+  modelSelectorAgentId,
   modelSelectorServerId = null,
   isCompactLayout,
 }: ControlledAgentControlsProps) {
@@ -785,6 +787,7 @@ function ControlledAgentControls({
             activeSheet={activeSheet}
             handleOpenSheet={handleOpenSheet}
             handleCloseSheet={handleCloseSheet}
+            modelSelectorAgentId={modelSelectorAgentId}
             modelSelectorServerId={modelSelectorServerId}
           />
         ) : (
@@ -821,6 +824,7 @@ function ControlledAgentControls({
             renderThinkingOption={renderThinkingOption}
             modeControl={modeControl}
             glyphSize={layoutContextValue.glyphSize}
+            modelSelectorAgentId={modelSelectorAgentId}
             modelSelectorServerId={modelSelectorServerId}
             canSwitchProvider={Boolean(onSelectProviderAndModel)}
           />
@@ -885,6 +889,7 @@ interface DesktopAgentControlsContentProps {
   activeSheet: ActiveSheet;
   handleOpenSheet: (sheet: Exclude<ActiveSheet, null>) => void;
   handleCloseSheet: () => void;
+  modelSelectorAgentId?: string;
   modelSelectorServerId: string | null;
 }
 
@@ -942,6 +947,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     activeSheet,
     handleOpenSheet,
     handleCloseSheet,
+    modelSelectorAgentId,
     modelSelectorServerId,
   } = props;
   const modelToolbar = useMemo(
@@ -1002,6 +1008,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
                 onClose={onDropdownClose}
                 onRetryProvider={onRetryModelProvider}
                 isRetryingProvider={isRetryingModelProvider}
+                agentId={modelSelectorAgentId}
                 serverId={modelSelectorServerId}
                 desktopPlacement="top-start"
                 desktopMinWidth={360}
@@ -1144,6 +1151,7 @@ interface SheetAgentControlsContentProps {
   }) => ReactElement;
   modeControl?: AgentModeControlValue | null;
   glyphSize: number;
+  modelSelectorAgentId?: string;
   modelSelectorServerId: string | null;
   canSwitchProvider: boolean;
 }
@@ -1183,6 +1191,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     renderThinkingOption,
     modeControl,
     glyphSize,
+    modelSelectorAgentId,
     modelSelectorServerId,
     canSwitchProvider,
   } = props;
@@ -1269,6 +1278,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       onClose={onDropdownClose}
       onRetryProvider={onRetryModelProvider}
       isRetryingProvider={isRetryingModelProvider}
+      agentId={modelSelectorAgentId}
       serverId={modelSelectorServerId}
       glyphSize={glyphSize}
       canSwitchProvider={canSwitchProvider}
@@ -1816,6 +1826,7 @@ export const AgentControls = memo(function AgentControls({
         onDropdownClose={onDropdownClose}
         disabled={!client}
         modeControl={modeControl}
+        modelSelectorAgentId={agentId}
         modelSelectorServerId={serverId}
         isCompactLayout={isCompactLayout}
       />

@@ -4,6 +4,18 @@ Paseo is a mobile app for monitoring and controlling your local AI coding agents
 
 **Supported agents:** Claude Code, Codex, GitHub Copilot, OpenCode, Pi, Antigravity, and Muse Code.
 
+## Agent models and accounts
+
+Prefer Claude through Antigravity when its quota, capabilities, and permissions fit the task: Opus for coordination and complex work, Sonnet for well-scoped tasks. Use GPT through Codex, Gemini through Antigravity, or authenticated native Claude when the preferred channel cannot run, another model better fits the task, or independent review requires it. Check remaining quota before selecting a channel.
+
+- Before starting or handing off work, refresh quota with `python3 ~/.paseo/project-router/model_quota.py --record`, read the current Paseo profiles, and confirm the exact model in the selected provider's catalog. Provider availability and a model listing do not prove remaining quota.
+- Check all applicable account and model limits. Exclude exhausted, expired, disabled, or unauthenticated channels; an unknown result is not available quota. Codex accounts must retain an active non-Free plan. Do not spend prepaid resets or enable paid overages without authorization.
+- Prefer a suitable model with enough remaining capacity. If it cannot run, choose another eligible account or model and briefly explain the change. Preserve the task, evidence, and acceptance criteria; never run duplicate writers during a handoff.
+- Keep independent reviews in a fresh context. Prefer another model family when it has quota and supports the required restrictions; otherwise use another eligible account. Antigravity's Full access mode does not enforce read-only review, even when the model is Claude.
+- Host-specific model roles, quota sources, and fallback rules live in the shared routing policy at `~/.paseo/project-router/AGENTS.md`. Profiles are launch presets; their saved account is not an automatic quota router. Re-evaluate before each delegation. Do not change active sessions or expand the user's authorization to switch models.
+
+Do not store quota percentages or recovery countdowns here. Use the refreshed report; a scheduled recovery time alone does not prove replenishment.
+
 ## Repository map
 
 This is an npm workspace monorepo:
@@ -43,6 +55,7 @@ At the start of non-trivial work, list `docs/` and skim anything relevant to the
 | [docs/plugins.md](docs/plugins.md)                                   | Local plugin manifest, directory source config, RPCs, native surfaces, and attachment sources                                  |
 | [docs/service-proxy.md](docs/service-proxy.md)                       | Service proxy: exposing workspace scripts at public URLs, DNS setup, reverse proxy config                                      |
 | [docs/development.md](docs/development.md)                           | Dev server, build sync gotchas, CLI reference, agent state, Playwright MCP                                                     |
+| [docs/agent-workflow.md](docs/agent-workflow.md)                     | Superpowers-compatible feature flow, design approval, vertical slices, independent PR review, teach-back, and merge gates      |
 | [docs/rpc-namespacing.md](docs/rpc-namespacing.md)                   | WebSocket RPC naming convention — dotted namespaces and `.request`/`.response` pairs                                           |
 | [docs/protocol-compatibility.md](docs/protocol-compatibility.md)     | Why app/daemon versions drift, protocol vs feature contract, capability gating, COMPAT tagging                                 |
 | [docs/protocol-validation.md](docs/protocol-validation.md)           | zod-aot generated inbound WebSocket validation, patched compiler regressions, schema-purity rules                              |
@@ -107,6 +120,12 @@ npm run format:check                 # Check formatting without writing
 Repo dev commands use checkout-local state by default. In this checkout, `PASEO_HOME` resolves to `.dev/paseo-home`, and `npm run cli -- ...` targets that same dev home automatically. The packaged desktop app and production-style daemon keep using `~/.paseo` on port `6767`.
 
 See [docs/development.md](docs/development.md) for full setup, build sync requirements, and debugging.
+
+## Feature workflow
+
+For a non-trivial new feature, automatically follow [docs/agent-workflow.md](docs/agent-workflow.md) through the `/paseo-feature` skill. Do not wait for the user to select a workflow. It applies the Superpowers phases while preserving Paseo's protocol, platform, testing, and QA contracts. Automatically review completed work with `/paseo-pr-review` in a fresh context before merge. The slash commands remain available when the user wants to force a phase or rerun it.
+
+Small fixes can use the normal agent flow. Do not add the full feature process to one-file changes that do not change behavior.
 
 ## Release branches
 

@@ -148,6 +148,7 @@ export interface SeedDaemonClient {
     timeout?: number,
   ): Promise<{ status: string }>;
   sendAgentMessage(agentId: string, text: string): Promise<void>;
+  cancelAgent(agentId: string): Promise<void>;
   waitForFinish(
     agentId: string,
     timeout?: number,

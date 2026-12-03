@@ -537,6 +537,7 @@ type CapturedFakeCodexRecord = Record<string, unknown>;
 async function runCustomCodexProviderTurn(
   providerId: string,
   baseUrl: string,
+  launchContext?: AgentLaunchContext,
 ): Promise<CapturedFakeCodexRecord[]> {
   const tempDir = await mkdtemp(path.join(tmpdir(), "codex-custom-provider-"));
   const fakeAppServerPath = path.join(tempDir, "fake-codex-app-server.cjs");
@@ -558,6 +559,8 @@ fs.appendFileSync(capturePath, JSON.stringify({
 function record(method, params) {
   fs.appendFileSync(capturePath, JSON.stringify({ kind: "request", method, params }) + "\\n");
 }
+
+record("argv", process.argv.slice(2));
 
 function resultFor(method) {
   if (method === "initialize") return {};
@@ -601,12 +604,12 @@ process.stdin.on("data", (chunk) => {
       },
     },
   });
-  const session = await registry[providerId].createClient(createTestLogger()).createSession({
-    provider: providerId,
-    cwd: "/workspace/project",
-    modeId: "auto",
-    model: "custom-model",
-  });
+  const session = await registry[providerId]
+    .createClient(createTestLogger())
+    .createSession(
+      { provider: providerId, cwd: "/workspace/project", modeId: "auto", model: "custom-model" },
+      launchContext,
+    );
 
   try {
     await session.startTurn("use the custom endpoint");
@@ -2307,6 +2310,24 @@ describe("Codex app-server provider", () => {
     expect(events.slice(0, 2).map((event) => event.type)).toEqual(["turn_started", "timeline"]);
     appServer.completeTurn();
     await session.close();
+  });
+
+  test("gives remote Codex shells the Paseo caller ID for child runs", async () => {
+    const records = await runCustomCodexProviderTurn("codex-remote", "https://remote.example", {
+      agentId: "parent-agent",
+    });
+    const launch = records.find(
+      (record) =>
+        record.method === "argv" &&
+        Array.isArray(record.params) &&
+        record.params[0] === "app-server",
+    );
+    expect(launch?.params).toEqual(
+      expect.arrayContaining([
+        "--config",
+        'shell_environment_policy.set.PASEO_AGENT_ID="parent-agent"',
+      ]),
+    );
   });
 
   test("configures Codex app-server to use a custom provider base URL", async () => {
@@ -4646,6 +4667,53 @@ describe("Codex app-server provider", () => {
     });
   });
 
+  test("reads sibling histories concurrently and replays them in discovery order", async () => {
+    const session = createSession();
+    const ids = Array.from({ length: 6 }, (_, index) => `child-${index}`);
+    const childSpawns = ids.map((id) => ({
+      type: "subAgentActivity",
+      kind: "started",
+      id: `spawn-${id}`,
+      agentThreadId: id,
+      agentPath: `/root/${id}`,
+    }));
+    const waiting = new Map<string, () => void>();
+    session.client = {
+      request: vi.fn(async (_method: string, params: unknown) => {
+        const { threadId } = params as { threadId: string };
+        if (threadId === "test-thread") {
+          return { thread: { turns: [{ items: childSpawns }] } };
+        }
+        await new Promise<void>((resolve) => waiting.set(threadId, resolve));
+        if (threadId === "child-1") throw new Error("child history unavailable");
+        return {
+          thread: { turns: [{ items: [{ type: "agentMessage", id: threadId, text: threadId }] }] },
+        };
+      }),
+    };
+    const loading = asInternals(session).loadPersistedHistory(session.client);
+    await vi.waitFor(() => expect([...waiting.keys()]).toEqual(ids.slice(0, 4)));
+    for (const id of ids.slice(0, 4).toReversed()) waiting.get(id)!();
+    await vi.waitFor(() => expect([...waiting.keys()]).toEqual(ids));
+    for (const id of ids.slice(4).toReversed()) waiting.get(id)!();
+    await loading;
+
+    const replay = [];
+    for await (const event of session.streamHistory()) {
+      if (event.type === "provider_subagent") replay.push([event.event.type, event.event.id]);
+    }
+    expect(replay).toEqual(
+      ids.flatMap((id) =>
+        id === "child-1"
+          ? [["upsert", id]]
+          : [
+              ["upsert", id],
+              ["timeline", id],
+            ],
+      ),
+    );
+  });
+
   test("loads mixed legacy and MultiAgentV2 sub-agent history", async () => {
     const session = createSession();
     session.client = {
@@ -5462,7 +5530,7 @@ describe("Codex app-server provider", () => {
     expect(session.currentThreadId).toBe("archived-thread-id");
     expect(requests).toEqual([
       { method: "thread/loaded/list", params: {} },
-      { method: "thread/resume", params: { threadId: "archived-thread-id" } },
+      { method: "thread/resume", params: { threadId: "archived-thread-id", excludeTurns: true } },
     ]);
   });
 
@@ -6367,6 +6435,255 @@ describe("Codex app-server provider", () => {
         contextWindowUsedTokens: 50000,
       },
     });
+  });
+
+  test("shows retryable Codex errors without ending the active turn", () => {
+    const session = createSession();
+    asInternals(session).handleNotification("turn/started", {
+      threadId: "test-thread",
+      turn: { id: "native-turn" },
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    asInternals(session).handleNotification("error", {
+      threadId: "test-thread",
+      turnId: "native-turn",
+      willRetry: true,
+      error: {
+        message: "Reconnecting... 1/5",
+        additionalDetails: "stream disconnected before completion: error sending request",
+        codexErrorInfo: null,
+      },
+    });
+
+    expect(events).toEqual([
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "test-turn",
+        item: {
+          type: "notification",
+          level: "warning",
+          message:
+            "Reconnecting... 1/5\nstream disconnected before completion: error sending request",
+        },
+      },
+    ]);
+    expect(session.activeForegroundTurnId).toBe("test-turn");
+  });
+
+  test("deduplicates retries until model output resumes", () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const retry = {
+      threadId: "test-thread",
+      turnId: "native-turn",
+      willRetry: true,
+      error: { message: "Reconnecting... 1/5", additionalDetails: null },
+    };
+
+    asInternals(session).handleNotification("error", retry);
+    asInternals(session).handleNotification("error", retry);
+    asInternals(session).handleNotification("item/agentMessage/delta", {
+      threadId: "test-thread",
+      itemId: "assistant-item",
+      delta: "Back online",
+    });
+    asInternals(session).handleNotification("error", retry);
+
+    expect(events).toEqual([
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "test-turn",
+        item: { type: "notification", level: "warning", message: "Reconnecting... 1/5" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "test-turn",
+        item: { type: "notification", level: "info", message: "Model connection restored" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "test-turn",
+        item: { type: "assistant_message", messageId: "assistant-item", text: "Back online" },
+      },
+      {
+        type: "timeline",
+        provider: "codex",
+        turnId: "test-turn",
+        item: { type: "notification", level: "warning", message: "Reconnecting... 1/5" },
+      },
+    ]);
+  });
+
+  test("delivers retry and recovery notices over the Codex JSON-RPC transport", async () => {
+    const appServer = createFakeCodexAppServer();
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig());
+    try {
+      const run = session.run("Continue the task");
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-turn" });
+      const retryNotice = waitForNextTimelineItem(session);
+      appServer.child.stdout.write(
+        `${JSON.stringify({
+          method: "error",
+          params: {
+            threadId: "thread-1",
+            turnId: "native-turn",
+            willRetry: true,
+            error: {
+              message: "Reconnecting... 1/5",
+              additionalDetails: "error sending request",
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+            },
+          },
+        })}\n`,
+      );
+      await expect(retryNotice).resolves.toMatchObject({
+        item: {
+          type: "notification",
+          level: "warning",
+          message: "Reconnecting... 1/5\nerror sending request",
+        },
+      });
+
+      const recoveryNotice = waitForNextTimelineItem(session);
+      appServer.says({ threadId: "thread-1", text: "Recovered answer" });
+      await expect(recoveryNotice).resolves.toMatchObject({
+        item: { type: "notification", level: "info", message: "Model connection restored" },
+      });
+      appServer.completeTurn();
+      await expect(run).resolves.toMatchObject({ finalText: "Recovered answer" });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keeps fatal errors owned by the terminal turn event", () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    asInternals(session).handleNotification("error", {
+      threadId: "test-thread",
+      turnId: "native-turn",
+      willRetry: false,
+      error: { message: "error sending request" },
+    });
+    asInternals(session).handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { status: "failed", error: { message: "error sending request" } },
+    });
+    expect(events).toEqual([
+      {
+        type: "turn_failed",
+        provider: "codex",
+        turnId: "test-turn",
+        error: "error sending request",
+      },
+    ]);
+  });
+
+  test("ignores retry errors from old turns and other threads", () => {
+    const session = createSession();
+    asInternals(session).handleNotification("turn/started", {
+      threadId: "test-thread",
+      turn: { id: "current-native-turn" },
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    asInternals(session).handleNotification("error", {
+      threadId: "test-thread",
+      turnId: "old-native-turn",
+      willRetry: true,
+      error: { message: "Reconnecting... 1/5" },
+    });
+    asInternals(session).handleNotification("error", {
+      threadId: "child-thread",
+      turnId: "child-native-turn",
+      willRetry: true,
+      error: { message: "Reconnecting... 1/5" },
+    });
+    expect(events).toEqual([]);
+  });
+
+  test.each([
+    { status: "completed", recoveryNoticeCount: 1 },
+    { status: "failed", recoveryNoticeCount: 0 },
+    { status: "interrupted", recoveryNoticeCount: 0 },
+  ])("clears retry tracking when a turn is $status", ({ status, recoveryNoticeCount }) => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const retry = {
+      threadId: "test-thread",
+      turnId: "old-native-turn",
+      willRetry: true,
+      error: { message: "Reconnecting... 1/5" },
+    };
+    asInternals(session).handleNotification("error", retry);
+    asInternals(session).handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { status },
+    });
+    const terminalEventCount = events.length;
+    asInternals(session).handleNotification("error", retry);
+    expect(events).toHaveLength(terminalEventCount);
+
+    session.activeForegroundTurnId = "new-turn";
+    asInternals(session).handleNotification("turn/started", {
+      threadId: "test-thread",
+      turn: { id: "new-native-turn" },
+    });
+    asInternals(session).handleNotification("error", { ...retry, turnId: "new-native-turn" });
+    expect(events.at(-1)).toEqual({
+      type: "timeline",
+      provider: "codex",
+      turnId: "new-turn",
+      item: { type: "notification", level: "warning", message: "Reconnecting... 1/5" },
+    });
+    const recoveryNotices = events.filter(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "notification" &&
+        event.item.level === "info",
+    );
+    expect(recoveryNotices).toHaveLength(recoveryNoticeCount);
+  });
+
+  test("keeps the retry notice during usage updates and empty output", () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    asInternals(session).handleNotification("error", {
+      threadId: "test-thread",
+      turnId: "native-turn",
+      willRetry: true,
+      error: { message: "Reconnecting... 1/5" },
+    });
+    asInternals(session).handleNotification("thread/tokenUsage/updated", {
+      threadId: "test-thread",
+      tokenUsage: {
+        last: { inputTokens: 100, outputTokens: 10, totalTokens: 110 },
+      },
+    });
+    asInternals(session).handleNotification("item/agentMessage/delta", {
+      threadId: "test-thread",
+      itemId: "empty-message",
+      delta: "",
+    });
+    const notices = events.flatMap((event) =>
+      event.type === "timeline" && event.item.type === "notification" ? [event.item] : [],
+    );
+    expect(notices).toEqual([
+      { type: "notification", level: "warning", message: "Reconnecting... 1/5" },
+    ]);
   });
 
   test("streams Codex assistant message deltas and does not replay completed text", () => {

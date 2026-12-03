@@ -1,9 +1,16 @@
 import { useEffect, useMemo } from "react";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { useShallow } from "zustand/react/shallow";
+import {
+  getSubagentActivity,
+  managedSubtreeIds,
+  providerSubagentKey,
+  type SubagentActivity,
+} from "./activity";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
+import { hydrateProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 
 export interface PaseoSubagentRow {
@@ -16,6 +23,7 @@ export interface PaseoSubagentRow {
   subtitle: null;
   status: Agent["status"];
   turn: Agent["turn"];
+  hasActiveDescendants: boolean;
   requiresAttention: Agent["requiresAttention"];
   createdAt: Agent["createdAt"];
 }
@@ -33,6 +41,7 @@ export interface ProviderSubagentRow {
   /** Compact provider-owned context. The app displays it without interpreting its contents. */
   subtitle: string | null;
   status: ProviderSubagentDescriptorPayload["status"];
+  hasActiveDescendants: boolean;
   requiresAttention: boolean;
   createdAt: Date;
 }
@@ -49,10 +58,13 @@ interface SelectSubagentsParams {
   providerParentSubagentId?: string;
 }
 
+const EMPTY_IDS = new Set<string>();
+const EMPTY_DESCRIPTORS = new Map<string, ProviderSubagentDescriptorPayload>();
+
 const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
 const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 
-function toSubagentRow(agent: Agent): SubagentRow {
+function toSubagentRow(agent: Agent, activity: SubagentActivity): SubagentRow {
   return {
     kind: "paseo",
     id: agent.id,
@@ -62,6 +74,7 @@ function toSubagentRow(agent: Agent): SubagentRow {
     subtitle: null,
     status: agent.status,
     turn: agent.turn,
+    hasActiveDescendants: activity.managed.has(agent.id),
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,
   };
@@ -71,6 +84,15 @@ export function selectSubagentsForParent(
   state: SessionStoreSnapshot,
   params: SelectSubagentsParams,
   pendingArchiveIds: ReadonlySet<string>,
+  activity = getSubagentActivity({
+    serverId: params.serverId,
+    agents: state.sessions[params.serverId]?.agents,
+    descriptors: EMPTY_DESCRIPTORS,
+    hiddenFromTrack: EMPTY_IDS,
+    pendingArchiveIds,
+    supported: false,
+    nestingSupported: false,
+  }),
 ): SubagentRow[] {
   const agents = state.sessions[params.serverId]?.agents;
   if (!agents || agents.size === 0) {
@@ -86,7 +108,7 @@ export function selectSubagentsForParent(
     ) {
       continue;
     }
-    rows.push(toSubagentRow(agent));
+    rows.push(toSubagentRow(agent, activity));
   }
 
   if (rows.length === 0) {
@@ -103,6 +125,7 @@ export function selectSubagentsForParent(
 export function createSubagentsForParentSelector(
   params: SelectSubagentsParams,
   pendingArchiveIds: ReadonlySet<string>,
+  activity?: SubagentActivity,
 ): (state: SessionStoreSnapshot) => SubagentRow[] {
   let previousAgents: Map<string, Agent> | undefined;
   let previousRows: SubagentRow[] | null = null;
@@ -113,7 +136,7 @@ export function createSubagentsForParentSelector(
       return previousRows;
     }
 
-    const rows = selectSubagentsForParent(state, params, pendingArchiveIds);
+    const rows = selectSubagentsForParent(state, params, pendingArchiveIds, activity);
     previousAgents = agents;
     if (!previousRows || !equal(previousRows, rows)) {
       previousRows = rows;
@@ -127,6 +150,15 @@ export function selectProviderSubagentsForParent(
   params: SelectSubagentsParams,
   supported: boolean,
   nestingSupported = false,
+  activity = getSubagentActivity({
+    serverId: params.serverId,
+    agents: undefined,
+    descriptors: state.descriptors,
+    hiddenFromTrack: state.hiddenFromTrack,
+    pendingArchiveIds: EMPTY_IDS,
+    supported,
+    nestingSupported,
+  }),
 ): ProviderSubagentRow[] {
   if (!supported) return EMPTY_PROVIDER_SUBAGENT_ROWS;
   if (params.providerParentSubagentId && !nestingSupported) return EMPTY_PROVIDER_SUBAGENT_ROWS;
@@ -149,6 +181,7 @@ export function selectProviderSubagentsForParent(
       description: subagent.description,
       subtitle: subagent.subtitle ?? null,
       status: subagent.status,
+      hasActiveDescendants: activity.provider.has(key),
       requiresAttention: subagent.status === "failed",
       createdAt: new Date(subagent.createdAt),
     });
@@ -157,35 +190,106 @@ export function selectProviderSubagentsForParent(
   return rows;
 }
 
+export function createProviderSubagentsForParentSelector(
+  params: SelectSubagentsParams,
+  supported: boolean,
+  nestingSupported: boolean,
+  activity?: SubagentActivity,
+): (state: ProviderSubagentStoreSnapshot) => ProviderSubagentRow[] {
+  let previousDescriptors: ProviderSubagentStoreSnapshot["descriptors"] | undefined;
+  let previousHidden: ProviderSubagentStoreSnapshot["hiddenFromTrack"] | undefined;
+  let previousRows = EMPTY_PROVIDER_SUBAGENT_ROWS;
+  return (state) => {
+    if (state.descriptors === previousDescriptors && state.hiddenFromTrack === previousHidden)
+      return previousRows;
+    previousDescriptors = state.descriptors;
+    previousHidden = state.hiddenFromTrack;
+    previousRows = selectProviderSubagentsForParent(
+      state,
+      params,
+      supported,
+      nestingSupported,
+      activity,
+    );
+    return previousRows;
+  };
+}
+
+/** One collection subscription per pane/tab, never one per row. */
+export function useSubagentActivity(params: SelectSubagentsParams): SubagentActivity {
+  const pendingArchiveIds = usePendingArchiveAgentIds(params.serverId);
+  const session = useSessionStore(
+    useShallow((state) => ({
+      agents: state.sessions[params.serverId]?.agents,
+      client: state.sessions[params.serverId]?.client,
+      supported: state.sessions[params.serverId]?.serverInfo?.features?.providerSubagents === true,
+      nestingSupported:
+        state.sessions[params.serverId]?.serverInfo?.features?.providerSubagentNesting === true,
+    })),
+  );
+  const provider = useProviderSubagentStore(
+    useShallow((state) => ({
+      descriptors: state.descriptors,
+      hiddenFromTrack: state.hiddenFromTrack,
+    })),
+  );
+  const activity = getSubagentActivity({
+    ...session,
+    ...provider,
+    serverId: params.serverId,
+    pendingArchiveIds,
+  });
+  const parentIdsSignature = useMemo(
+    () => managedSubtreeIds(activity, params.parentAgentId).join("\0"),
+    [activity, params.parentAgentId],
+  );
+  useEffect(() => {
+    if (!session.client || !session.supported) return;
+    void hydrateProviderSubagents(
+      session.client,
+      params.serverId,
+      parentIdsSignature.split("\0"),
+    ).catch(() => undefined);
+  }, [session.client, session.supported, params.serverId, parentIdsSignature]);
+  return activity;
+}
+
+export function useHasActiveDescendants(params: SelectSubagentsParams): boolean {
+  const activity = useSubagentActivity(params);
+  return params.providerParentSubagentId
+    ? activity.provider.has(
+        providerSubagentKey(params.serverId, params.parentAgentId, params.providerParentSubagentId),
+      )
+    : activity.managed.has(params.parentAgentId);
+}
+
 export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRow[] {
-  const { serverId, parentAgentId } = params;
+  const { serverId, parentAgentId, providerParentSubagentId } = params;
+  const activity = useSubagentActivity(params);
   const pendingArchiveIds = usePendingArchiveAgentIds(serverId);
   const selectPaseoRows = useMemo(
-    () => createSubagentsForParentSelector({ serverId, parentAgentId }, pendingArchiveIds),
-    [serverId, parentAgentId, pendingArchiveIds],
+    () =>
+      createSubagentsForParentSelector({ serverId, parentAgentId }, pendingArchiveIds, activity),
+    [serverId, parentAgentId, pendingArchiveIds, activity],
   );
   const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
   const supported = useSessionStore(
-    (state) => state.sessions[params.serverId]?.serverInfo?.features?.providerSubagents === true,
+    (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagents === true,
   );
   const nestingSupported = useSessionStore(
-    (state) =>
-      state.sessions[params.serverId]?.serverInfo?.features?.providerSubagentNesting === true,
+    (state) => state.sessions[serverId]?.serverInfo?.features?.providerSubagentNesting === true,
   );
-  const providerRows = useStoreWithEqualityFn(
-    useProviderSubagentStore,
-    (state) => selectProviderSubagentsForParent(state, params, supported, nestingSupported),
-    equal,
+  const selectProviderRows = useMemo(
+    () =>
+      createProviderSubagentsForParentSelector(
+        { serverId, parentAgentId, providerParentSubagentId },
+        supported,
+        nestingSupported,
+        activity,
+      ),
+    [serverId, parentAgentId, providerParentSubagentId, supported, nestingSupported, activity],
   );
-  const client = useSessionStore((state) => state.sessions[params.serverId]?.client ?? null);
-
-  useEffect(() => {
-    if (!client || !supported) return;
-    void refreshProviderSubagents(client, params.serverId, params.parentAgentId).catch(
-      () => undefined,
-    );
-  }, [client, params.parentAgentId, params.serverId, supported]);
-
+  const providerRows = useStoreWithEqualityFn(useProviderSubagentStore, selectProviderRows, equal);
   return useMemo(() => {
     if (params.providerParentSubagentId) return providerRows;
     if (providerRows.length === 0) return paseoRows;

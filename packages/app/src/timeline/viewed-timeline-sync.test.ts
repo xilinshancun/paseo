@@ -61,6 +61,30 @@ test("split panes catch up together before hidden open chats start fetching", as
   world.sync.dispose();
 });
 
+test("a reconnect bounds hidden history loads and lets a newly visible chat start immediately", async () => {
+  const world = new TimelineWorld();
+  world.openedEarlier(["a", "b", "c", "d", "e"]);
+  world.show("pane", ["front"]);
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed();
+  (await world.nextFetch("front")).respond({ hasNewer: false });
+
+  const a = await world.nextFetch("a");
+  const b = await world.nextFetch("b");
+  world.expectNoPendingFetch();
+  world.show("pane", ["e"]);
+  const e = await world.nextFetch("e");
+  world.expectNoPendingFetch();
+  e.respond({ hasNewer: false });
+  a.respond({ hasNewer: false });
+  const c = await world.nextFetch("c");
+  world.expectNoPendingFetch();
+  b.respond({ hasNewer: false });
+  (await world.nextFetch("d")).respond({ hasNewer: false });
+  c.respond({ hasNewer: false });
+  world.sync.dispose();
+});
+
 test("backgrounding releases hidden catch-ups waiting on a visible chat", async () => {
   const world = new TimelineWorld();
   world.openedEarlier(["a-hidden"]);

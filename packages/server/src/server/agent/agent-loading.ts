@@ -26,6 +26,10 @@ interface PendingAgentInitialization {
 
 const pendingAgentInitializations = new Map<string, PendingAgentInitialization>();
 
+export function isAgentLoading(agentId: string): boolean {
+  return pendingAgentInitializations.has(agentId);
+}
+
 export type AgentLoaderManager = Pick<
   AgentManager,
   | "createAgent"
@@ -84,21 +88,16 @@ export async function ensureAgentLoaded(
     return existing;
   }
 
-  // A close may have started after the first barrier observed no in-flight
-  // work. Once the live lookup is empty, this second barrier closes that gap
-  // before storage-backed resume begins.
-  await deps.agentManager.waitForAgentClose?.(agentId);
-
-  const laterInflight = pendingAgentInitializations.get(agentId);
-  if (laterInflight) {
-    laterInflight.options.broadcastTimeline ||= deps.broadcastTimeline === true;
-    return laterInflight.promise;
-  }
-
   const pendingOptions = {
     broadcastTimeline: deps.broadcastTimeline === true,
   };
   const initPromise = (async () => {
+    // Reserve this load across the second lifecycle barrier. A guarded reload
+    // that already owns the lane opens the only writer. A later one sees this load.
+    await deps.agentManager.waitForAgentClose?.(agentId);
+    const openedWhileWaiting = deps.agentManager.getAgent(agentId);
+    if (openedWhileWaiting) return openedWhileWaiting;
+
     const record = await deps.agentStorage.get(agentId);
     if (!record) {
       throw new AgentNotFoundError(agentId);

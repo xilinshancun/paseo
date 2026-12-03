@@ -96,6 +96,8 @@ import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem, TodoEntry } from "@/types/stream";
 import type { ViewedTimelineStatus, ViewedTimelineUiBridge } from "@/timeline/viewed-timeline-sync";
+import { subagentActivityStatus } from "@/subagents/activity";
+import { useHasActiveDescendants } from "@/subagents/select";
 import { useArchiveFinishedSubagents, useSubagentsForParent } from "@/subagents";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -348,6 +350,10 @@ function useAgentPanelDescriptor(
       };
     }),
   );
+  const hasActiveDescendants = useHasActiveDescendants({
+    serverId: context.serverId,
+    parentAgentId: target.agentId,
+  });
   const provider = descriptorState.provider;
   const label = resolveWorkspaceAgentTabLabel(descriptorState.title);
   const icon = useProviderIcon(provider, context.serverId);
@@ -360,7 +366,11 @@ function useAgentPanelDescriptor(
     icon,
     statusBucket: descriptorState.status
       ? deriveSidebarStateBucket({
-          status: descriptorState.isTurnActive ? "running" : descriptorState.status,
+          status: subagentActivityStatus({
+            status: descriptorState.status,
+            isSelfActive: descriptorState.isTurnActive,
+            hasActiveDescendants,
+          }),
           pendingPermissionCount: descriptorState.pendingPermissionCount,
           requiresAttention: descriptorState.requiresAttention,
           attentionReason: descriptorState.attentionReason,

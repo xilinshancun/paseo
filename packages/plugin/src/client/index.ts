@@ -1,5 +1,8 @@
 export type {
   PluginHostProps,
+  PluginModelAccount,
+  PluginModelAccountSource,
+  PluginModelAccountState,
   PluginSurfaceProps,
   PluginScreenProps,
   PluginPopoverProps,

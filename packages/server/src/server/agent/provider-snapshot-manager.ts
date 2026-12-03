@@ -162,6 +162,7 @@ export interface ResolveProviderCreateConfigOptions {
   requestedMode: string | undefined;
   featureValues: Record<string, unknown> | undefined;
   parent: ManagedAgent | null;
+  delegated?: boolean;
   unattended: boolean;
 }
 
@@ -559,13 +560,28 @@ export class ProviderSnapshotManager {
       wait: true,
     });
     const definition = this.requireProvider(input.provider);
-    const parent = input.parent ? this.resolveParent(input.parent) : null;
+    const useChildDefault =
+      input.delegated === true && process.env.PASEO_SUBAGENT_PERMISSIONS === "full-access";
+    const preferFullAccess =
+      useChildDefault &&
+      input.requestedMode === undefined &&
+      input.featureValues?.plan_mode !== true &&
+      input.featureValues?.auto_accept !== false;
+    const parent = input.parent && !useChildDefault ? this.resolveParent(input.parent) : null;
+    // Dynamic catalogs can omit the unattended flag declared by the provider manifest.
+    const fullAccessMode = preferFullAccess
+      ? entry.modes?.find(
+          (mode) =>
+            mode.isUnattended ??
+            definition.modes.find((declared) => declared.id === mode.id)?.isUnattended,
+        )?.id
+      : undefined;
     return definition.resolveCreateConfig({
       provider: input.provider,
-      requestedMode: input.requestedMode,
+      requestedMode: input.requestedMode ?? fullAccessMode,
       featureValues: input.featureValues,
       parent,
-      unattended: input.unattended || parent?.isUnattended === true,
+      unattended: preferFullAccess || input.unattended || parent?.isUnattended === true,
       availableModes: entry.modes ?? [],
     });
   }

@@ -1,3 +1,5 @@
+import { AGENT_HISTORY_LOAD_TIMEOUT_MS } from "@getpaseo/client/internal/daemon-client";
+
 export interface DeferredInit {
   promise: Promise<void>;
   resolve: () => void;
@@ -7,7 +9,7 @@ export interface DeferredInit {
 }
 
 const initPromises = new Map<string, DeferredInit>();
-export const INIT_TIMEOUT_MS = 65_000;
+export const INIT_TIMEOUT_MS = AGENT_HISTORY_LOAD_TIMEOUT_MS + 5_000;
 
 export function getInitKey(serverId: string, agentId: string): string {
   return `${serverId}:${agentId}`;

@@ -25,6 +25,10 @@ Reload releases the old runtime before resuming its durable session: an idle pro
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
 replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
 
+Use `agent.session.reload_if_idle.request` for changes that can wait until a turn finishes. It
+returns `busy` while a turn, permission request, or lifecycle operation owns the agent. Once the
+reload starts, incoming prompts wait for the replacement. Archived agents stay archived.
+
 Idle agents remain resident indefinitely. Runtime closure happens only through an explicit lifecycle
 action such as archive, replacement, reload, workspace teardown, or daemon shutdown.
 
@@ -72,6 +76,8 @@ normal root agent immediately, and closing its still-open tab archives it.
 Runtime ownership is resolved from explicit workspace ID and caller context, never from `cwd`. Workspace creation is a separate operation with `local | worktree` isolation; agent creation reuses that workspace unless a new workspace is explicitly requested.
 
 Users can also detach an existing subagent from the subagents track. Detach is deliberately a manual lifecycle gesture, not an agent-facing MCP tool. It removes the parent and open-tab lifecycle labels: it does not stop, archive, move, or restart the agent. The agent keeps its current `cwd` and `workspaceId`, leaves the former parent's track, and behaves like a root agent for tab close, workspace activity, and future parent archive.
+
+Set `PASEO_SUBAGENT_PERMISSIONS=full-access` in the daemon environment to start new Paseo subagents in the target provider’s unattended mode. This applies to agent-scoped MCP and CLI/API creation. Explicit modes, Plan Mode, and an explicit Auto Accept opt-out take precedence. Providers without an unattended setting use their own default.
 
 `notifyOnFinish` defaults to `true` for agent-scoped creation and prompt follow-ups because most delegated work needs to report back to the creating agent. Set it to `false` only for truly fire-and-forget agents or prompts.
 Permission requests are notification checkpoints, not the end of that subscription. The caller is notified again after a permission response when the child finishes, errors, or requests another permission.
@@ -211,6 +217,8 @@ parentAgentId === thisAgent.id  AND  !archivedAt
 ```
 
 - **Provider subagents** are child executions owned by Claude, Codex, or OpenCode. They are not inserted into `AgentManager` as managed agents. Providers emit a separate descriptor and timeline stream through `agent.provider_subagents.*`; the client keeps that state outside the normal agent store and merges only the presentation rows into the track. A descriptor's optional `parentSubagentId` identifies its direct provider-subagent parent; an absent value identifies a direct child of the managed agent.
+
+Track rows, the working count, and tab activity include running or initializing descendants, including native children of managed descendants whose panes have never been opened. This is derived presentation; each agent's own lifecycle and turn remain literal. **Archive finished** excludes active subtrees and rechecks each managed child immediately before archiving it. Explicit archive retains its normal cascade behavior.
 
 Clicking either kind opens a workspace tab. On compact layouts it opens in a [sheet](explorer-sidebar.md#sheets) over the subagents list instead; the sheet hides the composer and shows the agent's model and thinking as one line in its place (`PaneSubtitle`, the row provider subagents already use), and a Paseo subagent's sheet offers **Open as tab** (the full-screen glyph in the header) to get the composer back. A Paseo subagent tab is a normal interactive agent pane. A provider subagent tab is a read-only timeline pane with no composer, archive, detach, rewind, or fork actions. It shows its own direct children in a subagents track. Both panes use `AgentStreamView`, so message, reasoning, tool-call, and layout rendering stay identical.
 

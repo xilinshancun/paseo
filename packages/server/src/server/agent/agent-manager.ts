@@ -91,7 +91,13 @@ import {
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { extractAttention } from "../persistence-hooks.js";
+import {
+  buildConfigOverrides,
+  extractAttention,
+  extractTimestamps,
+  toAgentPersistenceHandle,
+} from "../persistence-hooks.js";
+import { ensureUnarchivedAgentLoaded, isAgentLoading } from "./agent-loading.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
@@ -755,6 +761,7 @@ export class AgentManager {
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
+  private readonly idleReloads = new Map<string, Promise<ManagedAgent | null>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
@@ -1271,7 +1278,12 @@ export class AgentManager {
     agentId: string | undefined,
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
-    return this.trackAgentRegistrationOperation(this.createAgentInternal(config, agentId, options));
+    const resolvedAgentId = agentId ?? this.idFactory();
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(resolvedAgentId, () =>
+        this.createAgentInternal(config, resolvedAgentId, options),
+      ),
+    );
   }
 
   private async createAgentInternal(
@@ -1383,6 +1395,7 @@ export class AgentManager {
       attention?: AttentionState;
     },
     resumeOptions?: AgentResumeSessionOptions,
+    reloadRequestId?: string,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     const resolvedAgentId = validateAgentId(
@@ -1425,7 +1438,8 @@ export class AgentManager {
       paseoToolPolicy,
       undefined,
       {
-        reason: "resume",
+        reason: reloadRequestId === undefined ? "resume" : "refresh",
+        reloadRequestId,
         purpose,
         workspaceId: options?.workspaceId ?? null,
       },
@@ -1538,24 +1552,107 @@ export class AgentManager {
     options?: { rehydrateFromDisk?: boolean },
   ): Promise<ManagedAgent> {
     return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(agentId, () =>
-        this.reloadAgentSessionInternal(agentId, overrides, options),
-      ),
+      this.runLifecycleMutation(agentId, async () => {
+        this.assertAcceptingAgentRegistrations();
+        if (this.hasInFlightRun(agentId)) await this.cancelAgentRunBefore(agentId, "reload");
+        return this.reloadAgentSessionInternal(agentId, overrides, options);
+      }),
     );
   }
 
-  private async reloadAgentSessionInternal(
+  /** Reserve the idle runtime before asynchronous preparation, so a later prompt enters the replacement. */
+  reloadAgentSessionIfIdle(agentId: string, requestId: string): Promise<ManagedAgent | null> {
+    if (
+      this.idleReloads.has(agentId) ||
+      this.lifecycleMutationTails.has(agentId) ||
+      this.foregroundMutationTails.has(agentId) ||
+      isAgentLoading(agentId) ||
+      this.isBusyForReload(agentId)
+    ) {
+      return Promise.resolve(null);
+    }
+    const operation = this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(agentId, () => this.reloadIdleAgentUnlocked(agentId, requestId)),
+    );
+    this.idleReloads.set(agentId, operation);
+    const clear = () => {
+      if (this.idleReloads.get(agentId) === operation) this.idleReloads.delete(agentId);
+    };
+    void operation.then(clear, clear);
+    return operation;
+  }
+
+  pendingIdleReloadForPrompt(agentId: string): Promise<ManagedAgent | null> | undefined {
+    // The switch caller owns its failure. A prompt arriving during the switch
+    // opens the durable conversation normally if the previous runtime was closed.
+    return this.idleReloads.get(agentId)?.catch(() => {
+      if (!this.registry) return this.requireSessionAgent(agentId);
+      return ensureUnarchivedAgentLoaded(agentId, {
+        agentManager: this,
+        agentStorage: this.registry,
+        logger: this.logger,
+      });
+    });
+  }
+
+  private isBusyForReload(agentId: string): boolean {
+    const agent = this.agents.get(agentId);
+    return (
+      !!agent &&
+      (agent.lifecycle === "initializing" ||
+        this.hasInFlightRun(agentId) ||
+        !!agent.activeTurnId ||
+        agent.pendingPermissions.size > 0 ||
+        agent.inFlightPermissionResponses.size > 0)
+    );
+  }
+
+  private async reloadIdleAgentUnlocked(
+    agentId: string,
+    requestId: string,
+  ): Promise<ManagedAgent | null> {
+    const record = await this.registry?.get(agentId);
+    if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
+    if (this.isBusyForReload(agentId)) return null;
+    const live = this.agents.get(agentId);
+    if (live) {
+      if (!live.persistence?.sessionId)
+        throw new Error(`Agent has no session to resume: ${agentId}`);
+      return this.reloadAgentSessionInternal(agentId, undefined, { reloadRequestId: requestId });
+    }
+    if (!record) throw new Error(`Agent not found: ${agentId}`);
+    const handle = toAgentPersistenceHandle(this.getRegisteredProviderIds(), record.persistence);
+    if (!handle) throw new Error(`Agent has no session to resume: ${agentId}`);
+    return this.resumeAgentFromPersistenceInternal(
+      handle,
+      buildConfigOverrides(record),
+      agentId,
+      { ...extractTimestamps(record), attention: extractAttention(record) },
+      { purpose: "interactive" },
+      requestId,
+    );
+  }
+
+  private reloadAgentSessionInternal(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
     options?: { rehydrateFromDisk?: boolean },
-  ): Promise<ManagedAgent> {
+  ): Promise<ManagedAgent>;
+  private reloadAgentSessionInternal(
+    agentId: string,
+    overrides: undefined,
+    options: { reloadRequestId: string },
+  ): Promise<ManagedAgent | null>;
+  private async reloadAgentSessionInternal(
+    agentId: string,
+    overrides?: Partial<AgentSessionConfig>,
+    {
+      rehydrateFromDisk = false,
+      reloadRequestId,
+    }: { rehydrateFromDisk?: boolean; reloadRequestId?: string } = {},
+  ): Promise<ManagedAgent | null> {
     this.assertAcceptingAgentRegistrations();
-    let existing = this.requireSessionAgent(agentId);
-    if (this.hasInFlightRun(agentId)) {
-      await this.cancelAgentRunBefore(agentId, "reload");
-      existing = this.requireSessionAgent(agentId);
-    }
-    const rehydrateFromDisk = options?.rehydrateFromDisk ?? false;
+    const existing = this.requireSessionAgent(agentId);
     const preservedHistoryPrimed = existing.historyPrimed;
     const preservedLastUsage = existing.lastUsage;
     const preservedLastError = existing.lastError;
@@ -1580,7 +1677,12 @@ export class AgentManager {
       storedConfig.cwd,
       paseoToolPolicy,
       undefined,
-      { reason: "refresh", purpose: "interactive", workspaceId: existing.workspaceId },
+      {
+        reason: "refresh",
+        purpose: "interactive",
+        workspaceId: existing.workspaceId,
+        reloadRequestId,
+      },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     if (
@@ -1591,6 +1693,10 @@ export class AgentManager {
     }
 
     let session: AgentSession | undefined;
+    if (reloadRequestId !== undefined) {
+      await this.drainSessionEvents(agentId);
+      if (this.isBusyForReload(agentId)) return null;
+    }
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
     try {
@@ -1612,10 +1718,7 @@ export class AgentManager {
       if (rehydrateFromDisk) {
         // Wipe the in-memory timeline so registerSession mints a new epoch and
         // hydrateTimelineFromProvider re-streams the freshly read provider history.
-        this.timelineStore.delete(agentId);
-        for (const event of this.providerSubagents.deleteParent(agentId)) {
-          this.dispatch({ type: "provider_subagent", event });
-        }
+        this.discardRuntimeHistory(agentId);
       }
 
       // Preserve existing labels and timeline during reload.
@@ -2390,7 +2493,8 @@ export class AgentManager {
       return;
     }
 
-    await this.writeStoredMetadata(agentId, updates);
+    const record = await this.writeStoredMetadata(agentId, updates);
+    if (!record.internal) this.dispatchStoredAgentState(record);
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
@@ -2582,11 +2686,25 @@ export class AgentManager {
     }
   }
 
+  private async *streamAgentAfterReload(
+    reload: Promise<ManagedAgent | null>,
+    agentId: string,
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): AsyncGenerator<AgentStreamEvent> {
+    await reload;
+    yield* this.streamAgent(agentId, prompt, options);
+  }
+
   streamAgent(
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): AsyncGenerator<AgentStreamEvent> {
+    const reload = this.pendingIdleReloadForPrompt(agentId);
+    if (reload) {
+      return this.streamAgentAfterReload(reload, agentId, prompt, options);
+    }
     const existingAgent = this.requireSessionAgent(agentId);
     this.logger.trace(
       {
@@ -2784,6 +2902,8 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
+    const reload = this.pendingIdleReloadForPrompt(agentId);
+    if (reload) await reload;
     const snapshot = this.requireAgent(agentId);
     if (
       snapshot.lifecycle !== "running" &&
@@ -2844,6 +2964,8 @@ export class AgentManager {
     prompt: AgentPromptInput,
     options?: AgentSteerOptions,
   ): Promise<ActiveTurnSteerDispatchResult> {
+    const reload = this.pendingIdleReloadForPrompt(agentId);
+    if (reload) await reload;
     const agent = this.requireSessionAgent(agentId);
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId) {
@@ -2974,6 +3096,8 @@ export class AgentManager {
   }
 
   async waitForAgentRunStart(agentId: string, options?: WaitForAgentStartOptions): Promise<void> {
+    const reload = this.pendingIdleReloadForPrompt(agentId);
+    if (reload) await reload;
     const snapshot = this.getAgent(agentId);
     if (!snapshot) {
       throw new Error(`Agent ${agentId} not found`);
@@ -3845,8 +3969,12 @@ export class AgentManager {
   }
 
   private discardRetainedAgentState(agentId: string): void {
-    this.timelineStore.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
+    this.discardRuntimeHistory(agentId);
+  }
+
+  private discardRuntimeHistory(agentId: string): void {
+    this.timelineStore.delete(agentId);
     for (const event of this.providerSubagents.deleteParent(agentId)) {
       this.dispatch({ type: "provider_subagent", event });
     }
@@ -5341,6 +5469,7 @@ export class AgentManager {
     env?: Record<string, string>,
     opening?: {
       reason: PluginSessionOpenRequest["reason"];
+      reloadRequestId?: string;
       purpose: PluginSessionOpenRequest["purpose"];
       workspaceId?: string | null;
     },
@@ -5352,6 +5481,9 @@ export class AgentManager {
         cwd,
         workspaceId: opening?.workspaceId ?? null,
         reason: opening?.reason ?? "resume",
+        ...(opening?.reloadRequestId === undefined
+          ? {}
+          : { reloadRequestId: opening.reloadRequestId }),
         purpose: opening?.purpose ?? "interactive",
         env: { ...env },
       };

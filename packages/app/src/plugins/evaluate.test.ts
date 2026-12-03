@@ -29,6 +29,23 @@ function bundle(body: string): string {
 }
 
 describe("evaluatePluginClientBundle", () => {
+  it("registers and removes the installation's model menu account source", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "accounts",
+      bundle(`
+      plugin.addModelAccountSource({ async read(id) { return id === "agent" ? {
+        origin: { id: "e", label: "E" }, current: {id:"f", label:"F"}, accounts: [], pending: null
+      } : null; }, async select() {}, async cancel() {} });`),
+    );
+    const [entry] = plugin.modelAccountSources ?? [];
+    expect(await entry.source.read("agent")).toMatchObject({
+      current: { id: "f" },
+      origin: { id: "e" },
+    });
+    expect(await entry.source.read("other")).toBeNull();
+    await plugin.cleanup();
+    expect(plugin.modelAccountSources).toEqual([]);
+  });
   it("releases button registrations when client setup throws", () => {
     let active = 0;
     function addButton() {

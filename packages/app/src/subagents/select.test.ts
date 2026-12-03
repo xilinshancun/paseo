@@ -2,11 +2,19 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createSubagentsForParentSelector,
+  createProviderSubagentsForParentSelector,
   selectProviderSubagentsForParent,
   selectSubagentsForParent,
 } from "./select";
+import { buildSubagentRowPresentationData, countFinishedSubagents } from "./track-presentation";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
-import { useProviderSubagentStore } from "./provider-store";
+import {
+  hydrateProviderSubagents,
+  resyncProviderSubagents,
+  useProviderSubagentStore,
+} from "./provider-store";
+import { getSubagentActivity, managedSubtreeIds, providerSubagentKey } from "./activity";
+import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 
 const SERVER_ID = "server-1";
@@ -69,6 +77,7 @@ afterEach(() => {
     descriptors: new Map(),
     timelines: new Map(),
     hiddenFromTrack: new Set(),
+    trackedParents: new Set(),
   });
 });
 
@@ -226,6 +235,32 @@ describe("selectSubagentsForParent", () => {
     expect(rows.map((row) => row.id)).toEqual(["child-a"]);
   });
 
+  it("keeps an idle child working while a managed grandchild runs, without changing lifecycle", () => {
+    const child = makeAgent({ id: "child", parentAgentId: "parent" });
+    setAgents([
+      makeAgent({ id: "parent" }),
+      child,
+      makeAgent({
+        id: "grandchild",
+        parentAgentId: "child",
+        status: "running",
+        turn: { phase: "open", turnId: null, startedAt: null, cancellationRequestId: null },
+      }),
+    ]);
+    const rows = selectSubagentsForParent(
+      useSessionStore.getState(),
+      {
+        serverId: SERVER_ID,
+        parentAgentId: "parent",
+      },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    expect(buildSubagentRowPresentationData(rows[0]!).statusBucket).toBe("running");
+    expect(countFinishedSubagents(rows)).toBe(0);
+    expect(rows[0]?.status).toBe("idle");
+    expect(child.turn.phase).toBe("idle");
+  });
+
   it("shows only direct children for each parent", () => {
     setAgents([
       makeAgent({ id: "parent" }),
@@ -322,6 +357,7 @@ describe("selectSubagentsForParent", () => {
         subtitle: null,
         status: "running",
         turn: { phase: "idle", cancellationRequestId: null },
+        hasActiveDescendants: false,
         requiresAttention: true,
         createdAt,
       },
@@ -329,6 +365,7 @@ describe("selectSubagentsForParent", () => {
     expect(Object.keys(rows[0] ?? {}).sort()).toEqual([
       "createdAt",
       "description",
+      "hasActiveDescendants",
       "id",
       "kind",
       "provider",
@@ -594,6 +631,228 @@ describe("createSubagentsForParentSelector", () => {
     } finally {
       unsubscribe();
       useSessionStore.getState().clearSession(SERVER_ID);
+    }
+  });
+});
+
+function native(
+  overrides: Partial<ProviderSubagentDescriptorPayload> &
+    Pick<ProviderSubagentDescriptorPayload, "id">,
+): ProviderSubagentDescriptorPayload {
+  return {
+    parentAgentId: "child",
+    provider: "claude",
+    title: "Explore",
+    description: null,
+    status: "completed",
+    createdAt: AGENT_TIMESTAMP.toISOString(),
+    updatedAt: AGENT_TIMESTAMP.toISOString(),
+    toolCallId: null,
+    ...overrides,
+  };
+}
+
+function activity(pendingArchiveIds: ReadonlySet<string> = EMPTY_PENDING_ARCHIVE_IDS) {
+  return getSubagentActivity({
+    serverId: SERVER_ID,
+    agents: useSessionStore.getState().sessions[SERVER_ID]?.agents,
+    ...useProviderSubagentStore.getState(),
+    pendingArchiveIds,
+    supported: true,
+    nestingSupported: true,
+  });
+}
+
+function mixedRows() {
+  return selectSubagentsForParent(
+    useSessionStore.getState(),
+    {
+      serverId: SERVER_ID,
+      parentAgentId: "parent",
+    },
+    EMPTY_PENDING_ARCHIVE_IDS,
+    activity(),
+  );
+}
+
+describe("descendant activity", () => {
+  it("protects an idle ancestor while a managed grandchild initializes, then clears activity", () => {
+    const parent = makeAgent({ id: "parent" });
+    const child = makeAgent({ id: "child", parentAgentId: "parent" });
+    const grandchild = makeAgent({
+      id: "grandchild",
+      parentAgentId: "child",
+      status: "initializing",
+    });
+    setAgents([parent, child, grandchild]);
+    expect(buildSubagentRowPresentationData(mixedRows()[0]!).statusBucket).toBe("running");
+    expect(countFinishedSubagents(mixedRows())).toBe(0);
+    expect(grandchild.turn.phase).toBe("idle");
+    expect(child.status).toBe("idle");
+    setAgents([parent, child, { ...grandchild, status: "idle" }]);
+    expect(countFinishedSubagents(mixedRows())).toBe(1);
+    expect(activity().managed.size).toBe(0);
+  });
+
+  it("propagates nested native work through managed ancestors and clears it on completion", () => {
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      makeAgent({ id: "grandchild", parentAgentId: "child" }),
+    ]);
+    const store = useProviderSubagentStore.getState();
+    store.replaceList(SERVER_ID, "grandchild", [
+      native({ id: "native-parent", parentAgentId: "grandchild" }),
+      native({
+        id: "native-middle",
+        parentAgentId: "grandchild",
+        parentSubagentId: "native-parent",
+      }),
+      native({
+        id: "native-leaf",
+        parentAgentId: "grandchild",
+        parentSubagentId: "native-middle",
+        status: "running",
+      }),
+    ]);
+    expect([...activity().managed].sort()).toEqual(["child", "grandchild", "parent"]);
+    expect(buildSubagentRowPresentationData(mixedRows()[0]!).statusBucket).toBe("running");
+    expect(countFinishedSubagents(mixedRows())).toBe(0);
+    const providerRows = selectProviderSubagentsForParent(
+      useProviderSubagentStore.getState(),
+      {
+        serverId: SERVER_ID,
+        parentAgentId: "grandchild",
+      },
+      true,
+      true,
+      activity(),
+    );
+    expect(providerRows).toHaveLength(1);
+    expect(providerRows[0]?.status).toBe("completed");
+    expect(buildSubagentRowPresentationData(providerRows[0]!).statusBucket).toBe("running");
+    expect(countFinishedSubagents(providerRows)).toBe(0);
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: native({
+        id: "native-leaf",
+        parentAgentId: "grandchild",
+        parentSubagentId: "native-middle",
+        status: "completed",
+      }),
+    });
+    expect(activity().managed.size).toBe(0);
+    expect(activity().provider.size).toBe(0);
+    expect(buildSubagentRowPresentationData(mixedRows()[0]!).statusBucket).toBe("done");
+    expect(countFinishedSubagents(mixedRows())).toBe(1);
+    expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.get("child")?.status).toBe(
+      "idle",
+    );
+  });
+
+  it("stops at archived, pending archive, detached, hidden, and server boundaries", () => {
+    const grandchild = makeAgent({ id: "grandchild", parentAgentId: "child" });
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      grandchild,
+    ]);
+    const descriptor = native({ id: "native", parentAgentId: "grandchild", status: "running" });
+    const store = useProviderSubagentStore.getState();
+    store.replaceList("other-server", "grandchild", [descriptor]);
+    expect(activity().managed.size).toBe(0);
+    store.replaceList(SERVER_ID, "grandchild", [descriptor]);
+    expect(activity().managed.has("child")).toBe(true);
+    expect(activity(new Set(["grandchild"])).managed.has("child")).toBe(false);
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      { ...grandchild, archivedAt: AGENT_TIMESTAMP },
+    ]);
+    expect(activity().managed.has("child")).toBe(false);
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      { ...grandchild, parentAgentId: null },
+    ]);
+    expect(activity().managed.has("child")).toBe(false);
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      grandchild,
+    ]);
+    useProviderSubagentStore.setState({
+      hiddenFromTrack: new Set([providerSubagentKey(SERVER_ID, "grandchild", "native")]),
+    });
+    expect(activity().managed.has("child")).toBe(false);
+  });
+
+  it("cold-loads unopened managed descendants once and resyncs their native lists", async () => {
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      makeAgent({ id: "grandchild", parentAgentId: "child" }),
+    ]);
+    const calls: string[] = [];
+    let status: ProviderSubagentDescriptorPayload["status"] = "running";
+    const client = {
+      async listProviderSubagents(parentAgentId: string) {
+        calls.push(parentAgentId);
+        return {
+          requestId: "list",
+          error: null,
+          parentAgentId,
+          subagents:
+            parentAgentId === "grandchild" ? [native({ id: "native", parentAgentId, status })] : [],
+        };
+      },
+    };
+    const ids = managedSubtreeIds(activity(), "parent");
+    await hydrateProviderSubagents(client, SERVER_ID, ids);
+    expect(calls).toEqual(["parent", "child", "grandchild"]);
+    expect(buildSubagentRowPresentationData(mixedRows()[0]!).statusBucket).toBe("running");
+    await hydrateProviderSubagents(client, SERVER_ID, ids);
+    expect(calls).toHaveLength(3);
+    status = "completed";
+    await resyncProviderSubagents(client, SERVER_ID);
+    expect(calls).toEqual([...ids, ...ids]);
+    expect(countFinishedSubagents(mixedRows())).toBe(1);
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent" }),
+      makeAgent({ id: "grandchild", parentAgentId: "child" }),
+      makeAgent({ id: "new-child", parentAgentId: "child" }),
+    ]);
+    await hydrateProviderSubagents(client, SERVER_ID, managedSubtreeIds(activity(), "parent"));
+    expect(calls.at(-1)).toBe("new-child");
+    expect(calls).toHaveLength(7);
+  });
+
+  it("reuses the activity index and provider rows on timeline-only updates", () => {
+    setAgents([makeAgent({ id: "parent" }), makeAgent({ id: "child", parentAgentId: "parent" })]);
+    const store = useProviderSubagentStore.getState();
+    store.replaceList(SERVER_ID, "child", [native({ id: "native", status: "running" })]);
+    const before = activity();
+    const select = createProviderSubagentsForParentSelector(
+      { serverId: SERVER_ID, parentAgentId: "child" },
+      true,
+      true,
+      before,
+    );
+    const rows = select(useProviderSubagentStore.getState());
+    for (let seq = 1; seq <= 100; seq++) {
+      store.applyUpdate(SERVER_ID, {
+        kind: "timeline",
+        parentAgentId: "child",
+        subagentId: "native",
+        provider: "claude",
+        epoch: "epoch",
+        seq,
+        timestamp: AGENT_TIMESTAMP.toISOString(),
+        item: { type: "assistant_message", text: `token ${seq}` },
+      });
+      expect(activity()).toBe(before);
+      expect(select(useProviderSubagentStore.getState())).toBe(rows);
     }
   });
 });

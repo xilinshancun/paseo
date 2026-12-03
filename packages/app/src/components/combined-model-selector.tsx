@@ -9,6 +9,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Combobox, type ComboboxOption, type ComboboxProps } from "@/components/ui/combobox";
 import { ModelBrowser, ModelProviderGlyph, useModelBrowser } from "@/components/model-browser";
 import { resolveModelBrowserScrolling } from "@/components/model-browser-view";
+import { useModelAccountMenu } from "@/plugins/model-account-menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
@@ -47,6 +48,7 @@ interface CombinedModelSelectorProps {
   onRetryProvider?: (provider: AgentProvider) => void;
   isRetryingProvider?: boolean;
   disabled?: boolean;
+  agentId?: string;
   serverId?: string | null;
   desktopPlacement?: ComboboxProps["desktopPlacement"];
   desktopMinWidth?: number;
@@ -82,6 +84,7 @@ export function CombinedModelSelector({
   onRetryProvider,
   isRetryingProvider = false,
   disabled = false,
+  agentId,
   serverId = null,
   desktopPlacement,
   desktopMinWidth,
@@ -102,6 +105,8 @@ export function CombinedModelSelector({
     profiles,
     serverId,
   });
+  const accountMenu = useModelAccountMenu(serverId, agentId, isOpen, browser);
+  const { reset: resetAccountMenu } = accountMenu;
   const { prepareToOpen, reset } = browser;
 
   const handleOpenChange = useCallback(
@@ -113,9 +118,10 @@ export function CombinedModelSelector({
         return;
       }
       reset();
+      resetAccountMenu();
       onClose?.();
     },
-    [onClose, onOpen, prepareToOpen, reset],
+    [onClose, onOpen, prepareToOpen, reset, resetAccountMenu],
   );
 
   const handleSelect = useCallback(
@@ -277,11 +283,11 @@ export function CombinedModelSelector({
         desktopLockWidth
         desktopFixedHeight={browser.desktopFixedHeight}
         desktopChildrenScrollEnabled={false}
-        header={browser.header}
+        header={accountMenu.header(browser.header)}
         mobileChildrenScrollEnabled={!browser.isProviderView || !isNative}
         mobileChildrenContentContainerStyle={styles.mobileBrowserContent}
       >
-        {selectorBody}
+        {accountMenu.body ?? selectorBody}
       </Combobox>
     </>
   );

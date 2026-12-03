@@ -13,3 +13,10 @@ test("plugin header and composer buttons share actions, menus, content, and upda
     await buttons.hideAndUnloadOpenButtons();
   });
 });
+
+test("the model menu shows the confirmed account and supports switching and canceling", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await withButtonShowcase(page, (buttons) => buttons.verifyModelAccounts());
+});

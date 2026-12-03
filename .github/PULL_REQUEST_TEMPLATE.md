@@ -38,10 +38,24 @@ This is the section I read most carefully. I need to see that *you* tested this,
 - For bug fixes: how you reproduced the bug before, and confirmed it's fixed after.
 -->
 
+### Design and review
+
+<!--
+Link the approved design or explain the design in this PR. Record important deviations from the design.
+For agent-assisted work, include the independent review result and any questions that still need a human decision.
+-->
+
+Design or plan:
+
+Review evidence:
+
 ### Checklist
 
 - [ ] Plugin changes follow the [SDK import boundaries](../docs/plugins.md#sdk-import-boundaries) (if applicable)
 - [ ] One focused change
+- [ ] Design intent, acceptance criteria, and non-goals are clear
+- [ ] Independent review completed; findings resolved or explicitly accepted
+- [ ] I can explain the changed behavior, failure modes, and verification evidence
 - [ ] `npm run typecheck` passes
 - [ ] `npm run lint` passes
 - [ ] `npm run format` passes

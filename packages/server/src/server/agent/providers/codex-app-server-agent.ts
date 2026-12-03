@@ -155,6 +155,7 @@ const CODEX_NON_ORIGINATING_APP_SERVER_CLIENT_INFO = {
 } as const;
 const ASSISTANT_MESSAGE_BOUNDARY_MARKDOWN = "\n\n---\n\n";
 const MAX_PENDING_SUB_AGENT_THREADS = 32;
+const CHILD_HISTORY_READ_CONCURRENCY = 4;
 const MAX_PENDING_SUB_AGENT_NOTIFICATIONS_PER_THREAD = 128;
 // COMPAT(codexLegacyCollabAgentToolCall): Codex <0.143 emits this shape. Added in
 // Paseo v0.1.105; remove after 2027-01-09 once the supported Codex floor is >=0.143.
@@ -2262,6 +2263,16 @@ const TurnCompletedNotificationSchema = z
   })
   .passthrough();
 
+const ErrorNotificationSchema = z.object({
+  threadId: z.string(),
+  turnId: z.string(),
+  willRetry: z.boolean(),
+  error: z.object({
+    message: z.string(),
+    additionalDetails: z.string().nullable().optional(),
+  }),
+});
+
 const TurnPlanUpdatedNotificationSchema = z
   .object({
     threadId: z.string().optional(),
@@ -2539,6 +2550,14 @@ type ParsedCodexNotification =
   | { kind: "thread_started"; threadId: string }
   | { kind: "turn_started"; turnId: string; threadId: string | null }
   | {
+      kind: "error";
+      threadId: string;
+      turnId: string;
+      willRetry: boolean;
+      message: string;
+      additionalDetails: string | null;
+    }
+  | {
       kind: "turn_completed";
       status: string;
       errorMessage: string | null;
@@ -2658,6 +2677,23 @@ function isCodexDeltaNotification(
 }
 
 const CodexNotificationSchema = z.union([
+  z.object({ method: z.literal("error"), params: ErrorNotificationSchema }).transform(
+    ({ params }): ParsedCodexNotification => ({
+      kind: "error",
+      threadId: params.threadId,
+      turnId: params.turnId,
+      willRetry: params.willRetry,
+      message: params.error.message,
+      additionalDetails: params.error.additionalDetails ?? null,
+    }),
+  ),
+  z.object({ method: z.literal("error"), params: z.unknown() }).transform(
+    ({ method, params }): ParsedCodexNotification => ({
+      kind: "invalid_payload",
+      method,
+      params,
+    }),
+  ),
   z
     .object({ method: z.literal("thread/started"), params: ThreadStartedNotificationSchema })
     .transform(
@@ -3474,6 +3510,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingCommandOutputDeltas = new Map<string, string[]>();
   private pendingFileChangeOutputDeltas = new Map<string, string[]>();
   private pendingAssistantMessageBoundary = false;
+  private lastRetryMessage: string | null = null;
   private terminalCommandByProcessId = new Map<string, string>();
   private pendingUnlabeledTerminalInteractions = new Map<
     string,
@@ -4025,23 +4062,39 @@ export class CodexAppServerAgentSession implements AgentSession {
     }));
     const visitedThreadIds = new Set(this.currentThreadId ? [this.currentThreadId] : []);
     while (queue.length > 0 && visitedThreadIds.size < 100) {
-      const next = queue.shift();
-      if (!next || visitedThreadIds.has(next.route.childThreadId)) {
-        continue;
-      }
-      visitedThreadIds.add(next.route.childThreadId);
-      this.registerSubAgentToolCall({
-        timelineItem: next.route.toolCall,
-        rawItem: { agentThreadId: next.route.childThreadId },
-        parentCallId: next.parentCallId,
-        parentSubagentId: next.parentSubagentId,
-      });
-      try {
-        const childHistory = await loadCodexThreadHistoryTimeline({
-          threadId: next.route.childThreadId,
-          cwd: this.config.cwd ?? null,
-          requestThread: (childThreadId) => readCodexThread(client, childThreadId),
+      // Reserve thread IDs in breadth-first order before starting independent reads.
+      // A child mentioned by more than one route must keep its original parent.
+      const batch = queue
+        .splice(0, Math.min(CHILD_HISTORY_READ_CONCURRENCY, 100 - visitedThreadIds.size))
+        .filter(({ route }) => {
+          if (visitedThreadIds.has(route.childThreadId)) return false;
+          visitedThreadIds.add(route.childThreadId);
+          return true;
         });
+      const histories = batch.map(async ({ route }) => {
+        try {
+          return await loadCodexThreadHistoryTimeline({
+            threadId: route.childThreadId,
+            cwd: this.config.cwd ?? null,
+            requestThread: (childThreadId) => readCodexThread(client, childThreadId),
+          });
+        } catch (error) {
+          this.logger.trace(
+            { err: error, childThreadId: route.childThreadId },
+            "Failed to load persisted Codex child history",
+          );
+          return null;
+        }
+      });
+      for (const [index, next] of batch.entries()) {
+        this.registerSubAgentToolCall({
+          timelineItem: next.route.toolCall,
+          rawItem: { agentThreadId: next.route.childThreadId },
+          parentCallId: next.parentCallId,
+          parentSubagentId: next.parentSubagentId,
+        });
+        const childHistory = await histories[index];
+        if (!childHistory) continue;
         for (const entry of childHistory.timeline) {
           this.emitProviderSubagentTimeline(next.route.childThreadId, entry.item, entry.timestamp);
         }
@@ -4052,18 +4105,14 @@ export class CodexAppServerAgentSession implements AgentSession {
             parentSubagentId: next.route.childThreadId,
           });
         }
-      } catch (error) {
-        this.logger.trace(
-          { err: error, childThreadId: next.route.childThreadId },
-          "Failed to load persisted Codex child history",
-        );
       }
     }
   }
 
   private async ensureThreadLoaded(): Promise<void> {
     if (!this.client || !this.currentThreadId) return;
-    const params: Record<string, unknown> = { threadId: this.currentThreadId };
+    // History is read separately after resume. A large thread can fill both replies.
+    const params: Record<string, unknown> = { threadId: this.currentThreadId, excludeTurns: true };
     const developerInstructions = composeSystemPromptParts(
       this.config.systemPrompt,
       this.config.daemonAppendSystemPrompt,
@@ -5376,6 +5425,19 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.persistedProviderSubagentEvents.push(event);
       return;
     }
+    const hasModelOutput =
+      event.type === "timeline" &&
+      (event.item.type === "assistant_message" || event.item.type === "reasoning") &&
+      event.item.text.length > 0;
+    const recovered = hasModelOutput || event.type === "turn_completed";
+    if (this.lastRetryMessage !== null && recovered) {
+      this.lastRetryMessage = null;
+      this.notifySubscribers({
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: { type: "notification", level: "info", message: "Model connection restored" },
+      });
+    }
     this.notifySubscribers(event);
   }
 
@@ -5499,6 +5561,9 @@ export class CodexAppServerAgentSession implements AgentSession {
         return;
       case "turn_completed":
         this.handleTurnCompletedNotification(parsed);
+        return;
+      case "error":
+        this.handleErrorNotification(parsed);
         return;
       case "plan_updated":
         this.handlePlanUpdatedNotification(parsed);
@@ -6117,6 +6182,28 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
+  private handleErrorNotification(
+    parsed: Extract<ParsedCodexNotification, { kind: "error" }>,
+  ): void {
+    const hasActiveTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
+    const isStaleTurn = this.currentTurnId !== null && parsed.turnId !== this.currentTurnId;
+    if (!parsed.willRetry || !hasActiveTurn || isStaleTurn) {
+      return;
+    }
+    const message = parsed.additionalDetails
+      ? `${parsed.message}\n${parsed.additionalDetails}`
+      : parsed.message;
+    if (message === this.lastRetryMessage) {
+      return;
+    }
+    this.lastRetryMessage = message;
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      item: { type: "notification", level: "warning", message },
+    });
+  }
+
   private handleTurnStartedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "turn_started" }>,
   ): void {
@@ -6182,6 +6269,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private resetTurnTrackingState(): void {
+    this.lastRetryMessage = null;
     this.latestPlanResult = null;
     this.emittedItemStartedIds.clear();
     this.emittedItemCompletedIds.clear();
@@ -7240,6 +7328,13 @@ export class CodexAppServerAgentClient implements AgentClient {
   ): Promise<ChildProcessWithoutNullStreams> {
     const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
     const args = [...launchPrefix.args, "app-server"];
+    // A remote exec-server runs shells outside the app-server process environment.
+    if (options?.agentId) {
+      args.push(
+        "--config",
+        `shell_environment_policy.set.PASEO_AGENT_ID=${JSON.stringify(options.agentId)}`,
+      );
+    }
     if (options?.goalsEnabled) {
       args.push("--enable", "goals");
     }

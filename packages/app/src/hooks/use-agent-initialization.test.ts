@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "@/stores/session-store";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { HostRuntimeStore } from "@/runtime/host-runtime";
-import { getInitDeferred, getInitKey, resolveInitDeferred } from "@/utils/agent-initialization";
+import {
+  INIT_TIMEOUT_MS,
+  getInitDeferred,
+  getInitKey,
+  resolveInitDeferred,
+} from "@/utils/agent-initialization";
 import {
   createSetAgentInitializing,
   ensureAgentIsInitialized,
@@ -198,7 +203,7 @@ describe("ensureAgentIsInitialized", () => {
     expect(getInitDeferred(getInitKey(serverId, agentId))?.requestDirection).toBe("after");
   });
 
-  it("times out initialization after 65 seconds", async () => {
+  it("times out initialization after the history request budget", async () => {
     vi.useFakeTimers();
     const client = new FakeDaemonClient();
     const runtime = new FakeTimelineRuntime();
@@ -212,12 +217,14 @@ describe("ensureAgentIsInitialized", () => {
       setAgentInitializing: bindSetAgentInitializing(),
     });
 
-    vi.advanceTimersByTime(64_999);
+    vi.advanceTimersByTime(INIT_TIMEOUT_MS - 1);
     expect(getInitDeferred(getInitKey(serverId, agentId))).toBeDefined();
 
     vi.advanceTimersByTime(1);
 
-    await expect(promise).rejects.toThrow("History sync timed out after 65s");
+    await expect(promise).rejects.toThrow(
+      `History sync timed out after ${INIT_TIMEOUT_MS / 1000}s`,
+    );
     expect(getInitDeferred(getInitKey(serverId, agentId))).toBeUndefined();
     expect(useSessionStore.getState().sessions[serverId]?.initializingAgents.get(agentId)).toBe(
       false,
@@ -241,15 +248,17 @@ describe("ensureAgentIsInitialized", () => {
       setAgentInitializing,
     });
 
-    vi.advanceTimersByTime(64_999);
+    vi.advanceTimersByTime(INIT_TIMEOUT_MS - 1);
     refreshAgentInitializationTimeout({ key, agentId, setAgentInitializing });
 
     vi.advanceTimersByTime(1);
     expect(getInitDeferred(key)).toBeDefined();
 
-    const rejection = expect(promise).rejects.toThrow("History sync timed out after 65s");
+    const rejection = expect(promise).rejects.toThrow(
+      `History sync timed out after ${INIT_TIMEOUT_MS / 1000}s`,
+    );
 
-    vi.advanceTimersByTime(64_998);
+    vi.advanceTimersByTime(INIT_TIMEOUT_MS - 2);
     expect(getInitDeferred(key)).toBeDefined();
 
     vi.advanceTimersByTime(1);

@@ -37,6 +37,7 @@ const beforeSchemas = {
       provider: z.string(),
       cwd: z.string(),
       reason: z.enum(["create", "resume", "refresh", "import"]),
+      reloadRequestId: z.string().optional(),
       purpose: z.enum(["interactive", "history"]),
       env: z.record(z.string(), z.string()),
     })
@@ -145,6 +146,7 @@ export function validateBeforeResult<Name extends keyof PluginBeforeRequests>(
       previous.provider !== next.provider ||
       previous.cwd !== next.cwd ||
       previous.reason !== next.reason ||
+      previous.reloadRequestId !== next.reloadRequestId ||
       previous.purpose !== next.purpose
     ) {
       throw new Error("agent.session_open hooks can only change env");

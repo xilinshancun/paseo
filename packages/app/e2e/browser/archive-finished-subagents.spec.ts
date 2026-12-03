@@ -1,3 +1,5 @@
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -13,6 +15,7 @@ import {
   openSubagentsTrack,
   rejectNextManagedSubagentArchiveRequest,
   seedParentWithSubagent,
+  seedSubagent,
 } from "../support/helpers/subagents";
 
 test.describe("Archive finished subagents", () => {
@@ -24,6 +27,58 @@ test.describe("Archive finished subagents", () => {
 
   test.afterAll(async () => {
     await workspace?.cleanup();
+  });
+
+  test("keeps an idle child's active subtree working and out of Archive finished", async ({
+    page,
+  }, testInfo) => {
+    const agents = await seedParentWithSubagent(workspace, {
+      parentTitle: "Active subtree parent",
+      childTitle: "Idle child with delegated work",
+    });
+    const sibling = await seedSubagent(workspace, {
+      parentId: agents.parent.id,
+      title: "Finished sibling",
+    });
+    const grandchild = await workspace.client.createAgent({
+      provider: "mock",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Running grandchild",
+      modeId: "load-test",
+      model: "five-minute-stream",
+      initialPrompt: "stay running",
+      labels: { [PARENT_AGENT_ID_LABEL]: agents.child.id },
+    });
+    await workspace.client.waitForAgentUpsert(grandchild.id, (agent) => agent.status === "running");
+    await openAgentRoute(page, { workspaceId: agents.workspaceId, agentId: agents.parent.id });
+    const pill = page.getByTestId("subagents-track-header");
+    await expect(pill).toHaveAttribute("aria-label", "1 working");
+    const parentTab = page.getByTestId(`workspace-tab-agent_${agents.parent.id}`);
+    await expect(parentTab.getByRole("progressbar", { name: "Agent running" })).toBeVisible();
+    await openSubagentsTrack(page);
+    const childRow = page.getByTestId(`subagents-track-row-${agents.child.id}`);
+    await expect(childRow.getByRole("progressbar", { name: "Agent running" })).toBeVisible();
+    const screenshotPath = testInfo.outputPath("active-descendant-track-and-tab.png");
+    await page.screenshot({ path: screenshotPath });
+    await testInfo.attach("active-descendant-track-and-tab", {
+      path: screenshotPath,
+      contentType: "image/png",
+    });
+    await archiveFinishedSubagents(page);
+    await expectManagedSubagentArchived(workspace, sibling.id);
+    await expectManagedSubagentUnarchived(workspace, agents.child.id);
+    await expectManagedSubagentUnarchived(workspace, grandchild.id);
+    await expectSubagentRowVisible(page, agents.child.id);
+    await expect(page.getByTestId("subagents-track-archive-finished")).toHaveCount(0);
+    await workspace.client.cancelAgent(grandchild.id);
+    await workspace.client.waitForAgentUpsert(grandchild.id, (agent) => agent.status === "idle");
+    await expect(pill).toHaveAttribute("aria-label", "1 subagent");
+    await expect(parentTab.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
+    await expect(childRow.getByRole("progressbar", { name: "Agent running" })).toHaveCount(0);
+    await archiveFinishedSubagents(page);
+    await expectManagedSubagentArchived(workspace, agents.child.id);
+    await expectManagedSubagentArchived(workspace, grandchild.id);
   });
 
   test("archives a finished managed child from the track", async ({ page }) => {

@@ -1843,6 +1843,21 @@ export const RefreshAgentRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+const ReloadAgentIfIdleRequestSchema = z.object({
+  type: z.literal("agent.session.reload_if_idle.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
+const ReloadAgentIfIdleResponseSchema = z.object({
+  type: z.literal("agent.session.reload_if_idle.response"),
+  payload: z.object({
+    agentId: z.string(),
+    requestId: z.string(),
+    outcome: z.enum(["reloaded", "busy"]),
+  }),
+});
+
 export const CancelAgentRequestMessageSchema = z.object({
   type: z.literal("cancel_agent_request"),
   agentId: z.string(),
@@ -3284,6 +3299,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
+  ReloadAgentIfIdleRequestSchema,
   CancelAgentRequestMessageSchema,
   ShutdownServerRequestMessageSchema,
   RestartServerRequestMessageSchema,
@@ -3677,6 +3693,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageList: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: z.boolean().optional(),
+        // COMPAT(agentReloadIfIdle): added in v0.12.0, remove the gate after 2027-05-24 once the daemon floor supports guarded reload.
+        agentReloadIfIdle: z.boolean().optional(),
         // COMPAT(agentThinkingUpdate): added in v0.2.4, remove gate after 2027-01-28.
         agentThinkingUpdate: z.boolean().optional(),
         // COMPAT(daemonDiagnostics): added in v0.1.100, remove gate after 2026-12-25 once daemon floor >= v0.1.100.
@@ -6972,6 +6990,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentConfigApplyResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentRewindResponseMessageSchema,
+  ReloadAgentIfIdleResponseSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
   ProjectIconSetResponseSchema,

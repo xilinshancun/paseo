@@ -2459,6 +2459,236 @@ test("reload releases the original writer before resuming the same session", asy
   }
 });
 
+test("idle reload reports busy while the provider is starting", async () => {
+  const client = new HeldAgentCreationClient();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const id = randomUUID();
+  const creating = manager.createAgent({ provider: "codex", cwd: process.cwd() }, id, {
+    workspaceId: undefined,
+  });
+  await client.waitForCreationToStart();
+  try {
+    expect(await manager.reloadAgentSessionIfIdle(id, "during-create")).toBeNull();
+  } finally {
+    client.finishCreating();
+    await creating;
+    await manager.closeAgent(id);
+  }
+});
+
+test("idle reload preserves a reserved turn and permission request", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-idle-reload-busy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const session = client.sessions[0]!;
+    const interrupt = vi.spyOn(session, "interrupt");
+    const close = vi.spyOn(session, "close");
+    const running = manager.runAgent(agent.id, "finish this turn");
+    expect(await manager.reloadAgentSessionIfIdle(agent.id, "during-turn")).toBeNull();
+    await running;
+    session.pushEvent({
+      type: "permission_requested",
+      provider: "codex",
+      request: { id: "permission-1", provider: "codex", kind: "tool", name: "Read file" },
+    });
+    expect(await manager.reloadAgentSessionIfIdle(agent.id, "during-permission")).toBeNull();
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    await manager.closeAgent(agent.id);
+  } finally {
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("idle reload reserves the replacement for a prompt arriving during close", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-idle-reload-new-prompt-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new HeldReloadCloseClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const original = vi.spyOn(agent.session!, "startTurn");
+    const reloading = manager.reloadAgentSessionIfIdle(agent.id, "switch-account");
+    await client.waitForCloseToStart();
+    const prompt = manager.runAgent(agent.id, "start on the replacement");
+    expect(await manager.reloadAgentSessionIfIdle(agent.id, "another-switch")).toBeNull();
+    expect(original).not.toHaveBeenCalled();
+    client.finishClosing();
+    const replacement = await reloading;
+    expect(replacement).not.toBeNull();
+    expect((await prompt).sessionId).toBe(replacement?.persistence?.sessionId);
+    expect(original).not.toHaveBeenCalled();
+    await manager.closeAgent(agent.id);
+  } finally {
+    client.finishClosing();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a prompt waiting on a failed idle reload resumes the same thread normally and runs once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-failed-idle-reload-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new ResumeTrackingTestAgentClient();
+  const resumeStarted = deferred<void>();
+  const allowFailure = deferred<void>();
+  const resume = vi.spyOn(client, "resumeSession").mockImplementationOnce(async () => {
+    resumeStarted.resolve();
+    await allowFailure.promise;
+    throw new Error("target account could not resume the thread");
+  });
+  const openings: unknown[] = [];
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    pluginLifecycle: {
+      emit: () => {},
+      before: async (name, request) => {
+        if (name === "agent.session_open") openings.push(request);
+        return request;
+      },
+    },
+  });
+  const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const failure = expect(
+      manager.reloadAgentSessionIfIdle(created.id, "manual-switch"),
+    ).rejects.toThrow("target account");
+    await resumeStarted.promise;
+    const prompt = startAgentRun(manager, created.id, "continue my task", logger, {
+      runOptions: { clientMessageId: "user-prompt" },
+    });
+    allowFailure.resolve();
+    await failure;
+    expect((await prompt).disposition).toBe("turn_started");
+    await client.waitForRetryStart();
+    expect((await manager.waitForAgentEvent(created.id)).status).toBe("idle");
+    expect(resume.mock.calls.map(([handle]) => handle.sessionId)).toEqual([
+      created.persistence?.sessionId,
+      created.persistence?.sessionId,
+    ]);
+    expect(openings).toEqual([
+      expect.objectContaining({ reason: "create" }),
+      expect.objectContaining({ reason: "refresh", reloadRequestId: "manual-switch" }),
+      expect.objectContaining({ reason: "resume", purpose: "interactive" }),
+    ]);
+    expect(openings[2]).not.toHaveProperty("reloadRequestId");
+    expect(
+      manager.getTimeline(created.id).filter((item) => item.type === "user_message"),
+    ).toMatchObject([{ text: "continue my task", clientMessageId: "user-prompt" }]);
+  } finally {
+    allowFailure.resolve();
+    await manager.closeAgent(created.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each(["open", "reload"] as const)(
+  "cold idle reload and open resume once when %s starts first",
+  async (first) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cold-idle-reload-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new TestAgentClient();
+    const resumeStarted = deferred<void>();
+    const allowResume = deferred<void>();
+    const originalResume = client.resumeSession.bind(client);
+    const resume = vi.spyOn(client, "resumeSession").mockImplementation(async (...args) => {
+      resumeStarted.resolve();
+      await allowResume.promise;
+      return originalResume(...args);
+    });
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    try {
+      await manager.closeAgent(created.id);
+      const open = () =>
+        ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger });
+      const reload = () => manager.reloadAgentSessionIfIdle(created.id, "switch");
+      const firstResult = first === "open" ? open() : reload();
+      await resumeStarted.promise;
+      const secondResult = first === "open" ? reload() : open();
+      allowResume.resolve();
+      const [winner, second] = await Promise.all([firstResult, secondResult]);
+      expect(winner?.id).toBe(created.id);
+      if (first === "open") expect(second).toBeNull();
+      else expect(second?.session).toBe(winner?.session);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(resume.mock.calls[0]?.[0].sessionId).toBe(created.persistence?.sessionId);
+    } finally {
+      allowResume.resolve();
+      await manager.closeAgent(created.id);
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("idle reload opens a closed agent interactively, correlates each refresh, and preserves archives", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-idle-reload-closed-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new TestAgentClient();
+  const resume = vi.spyOn(client, "resumeSession");
+  const openings: unknown[] = [];
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    pluginLifecycle: {
+      emit: () => {},
+      before: async (name, request) => {
+        if (name === "agent.session_open") openings.push(request);
+        return request;
+      },
+    },
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "wks_test",
+    });
+    await manager.closeAgent(agent.id);
+    const fromDisk = await manager.reloadAgentSessionIfIdle(agent.id, "nonresident");
+    expect(fromDisk?.id).toBe(agent.id);
+    expect(resume.mock.calls[0]?.[0].sessionId).toBe(agent.persistence?.sessionId);
+    expect(await manager.reloadAgentSessionIfIdle(agent.id, "resident")).toBeTruthy();
+    expect(openings).toEqual([
+      expect.objectContaining({ reason: "create" }),
+      ...["nonresident", "resident"].map((reloadRequestId) =>
+        expect.objectContaining({
+          agentId: agent.id,
+          workspaceId: "wks_test",
+          purpose: "interactive",
+          reason: "refresh",
+          reloadRequestId,
+        }),
+      ),
+    ]);
+    await manager.archiveAgent(agent.id);
+    const archived = await storage.get(agent.id);
+    await expect(manager.reloadAgentSessionIfIdle(agent.id, "archived")).rejects.toThrow(
+      "archived",
+    );
+    expect((await storage.get(agent.id))?.archivedAt).toBe(archived?.archivedAt);
+    expect(resume).toHaveBeenCalledTimes(2);
+  } finally {
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("opening during reload waits for the replacement", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-open-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -4785,7 +5015,7 @@ test("setTitle bumps updatedAt and persists title in the same snapshot write", a
   expect(live!.updatedAt.getTime()).toBeGreaterThan(Date.parse(before!.updatedAt));
 });
 
-test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
+test("updateAgentMetadata persists and publishes a stored agent's parent to subscribers", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-updated-at-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
@@ -4815,17 +5045,30 @@ test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
   expect(manager.getAgent(snapshot.id)).toBeNull();
 
   const upsertSpy = vi.spyOn(storage, "upsert");
+  const subscriber = vi.fn();
+  manager.subscribe(subscriber, { replayState: false });
 
   await manager.updateAgentMetadata(snapshot.id, {
     title: "Stored title",
-    labels: { role: "worker" },
+    labels: { [PARENT_AGENT_ID_LABEL]: "parent" },
   });
 
   expect(upsertSpy).toHaveBeenCalledTimes(1);
   const after = await storage.get(snapshot.id);
   expect(after?.title).toBe("Stored title");
-  expect(after?.labels).toEqual({ surface: "mobile", role: "worker" });
+  expect(after?.labels).toEqual({ surface: "mobile", [PARENT_AGENT_ID_LABEL]: "parent" });
   expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
+  expect(subscriber).toHaveBeenCalledTimes(1);
+  expect(subscriber).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "agent_state",
+      agent: expect.objectContaining({
+        id: snapshot.id,
+        labels: after!.labels,
+        lifecycle: "closed",
+      }),
+    }),
+  );
 });
 
 test("persists live mode, model, and thinking changes without an external snapshot subscriber", async () => {

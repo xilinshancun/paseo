@@ -1575,6 +1575,64 @@ test("preserves legacy fetchAgent id overload", async () => {
   await expect(responsePromise).rejects.toThrow("legacy fetch sentinel");
 });
 
+test("keeps a cold history fetch and a concurrent send pending through provider replay", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  const history = client.fetchAgentTimeline("agent-1", { requestId: "history" });
+  const send = client.sendAgentMessage("agent-1", "continue");
+  const sendFrame = parseSentFrame(mock.sent[1]);
+  expect(sendFrame.type).toBe("send_agent_message_request");
+  const settled = vi.fn();
+  const result = Promise.all([history, send]).then(settled, settled);
+  await vi.advanceTimersByTimeAsync(298_000);
+  expect(settled).not.toHaveBeenCalled();
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: "history",
+        agentId: "agent-1",
+        agent: null,
+        direction: "tail",
+        projection: "projected",
+        epoch: "epoch",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+        startCursor: null,
+        endCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        entries: [],
+        error: null,
+      },
+    }),
+  );
+  // The provider still needs to start the turn after the shared replay finishes.
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(settled).not.toHaveBeenCalled();
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "send_agent_message_response",
+      payload: { requestId: sendFrame.requestId, agentId: "agent-1", accepted: true, error: null },
+    }),
+  );
+  await result;
+  expect(settled).toHaveBeenCalledWith([expect.objectContaining({ epoch: "epoch" }), undefined]);
+});
+
 test("honors explicit fetchAgentTimeline timeout below the session RPC default", async () => {
   useHeartbeatClock();
   const logger = createMockLogger();

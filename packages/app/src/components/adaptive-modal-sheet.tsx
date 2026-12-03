@@ -58,6 +58,7 @@ export interface SheetHeaderBack {
 
 export interface SheetHeader {
   title: string;
+  titleControl?: ReactNode;
   subtitle?: ReactNode;
   back?: SheetHeaderBack;
   leading?: ReactNode;
@@ -367,9 +368,11 @@ export function SheetHeaderView({
         ) : null}
         {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
         <View style={styles.headerTitleGroup}>
-          <Text style={titleStyle} numberOfLines={1}>
-            {header.title}
-          </Text>
+          {header.titleControl ?? (
+            <Text style={titleStyle} numberOfLines={1}>
+              {header.title}
+            </Text>
+          )}
           {header.subtitle}
         </View>
         {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
@@ -434,9 +437,11 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             </Pressable>
           ) : null}
           {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
-          <Text style={styles.inlineTitle} numberOfLines={1}>
-            {header.title}
-          </Text>
+          {header.titleControl ?? (
+            <Text style={styles.inlineTitle} numberOfLines={1}>
+              {header.title}
+            </Text>
+          )}
           {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
         </View>
       ) : null}

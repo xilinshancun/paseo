@@ -1280,6 +1280,59 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("applies the host's full-access preference only to new delegated agents without explicit permissions", async () => {
+    const modes = [
+      { id: "auto", label: "Default" },
+      { id: "full-access", label: "Full Access" },
+    ];
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: {
+        codex: createExtraClient("codex", {
+          async isAvailable() {
+            return true;
+          },
+          async fetchCatalog() {
+            return { models: [], modes };
+          },
+        }),
+      },
+    });
+    const child = {
+      provider: "codex",
+      requestedMode: undefined,
+      featureValues: undefined,
+      parent: { ...CLOSED_PARENT, currentModeId: "auto", availableModes: modes },
+      unattended: false,
+      delegated: true,
+    };
+    try {
+      await withEnv("PASEO_SUBAGENT_PERMISSIONS", "inherit", async () => {
+        expect((await manager.resolveCreateConfig(child)).modeId).toBe("auto");
+      });
+      await withEnv("PASEO_SUBAGENT_PERMISSIONS", "full-access", async () => {
+        for (const parent of [child.parent, null]) {
+          expect((await manager.resolveCreateConfig({ ...child, parent })).modeId).toBe(
+            "full-access",
+          );
+        }
+        expect(
+          (await manager.resolveCreateConfig({ ...child, delegated: false, parent: null })).modeId,
+        ).toBeUndefined();
+        expect(
+          (await manager.resolveCreateConfig({ ...child, requestedMode: "auto" })).modeId,
+        ).toBe("auto");
+        for (const featureValues of [{ plan_mode: true }, { auto_accept: false }]) {
+          const result = await manager.resolveCreateConfig({ ...child, featureValues });
+          expect(result.modeId).toBeUndefined();
+          expect(result.featureValues).toEqual(featureValues);
+        }
+      });
+    } finally {
+      manager.destroy();
+    }
+  });
+
   test("resolveCreateConfig reduces a managed parent to provider mode and unattended data", async () => {
     const resolverInputs: ResolveAgentCreateConfigInput[] = [];
     const childModes: AgentMode[] = [

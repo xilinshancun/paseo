@@ -2792,6 +2792,8 @@ export class Session {
 
   private dispatchAgentConfigMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.session.reload_if_idle.request":
+        return this.handleReloadAgentIfIdle(msg);
       case "set_agent_mode_request":
         return this.agentConfigSession.handleSetAgentModeRequest(msg);
       case "set_agent_model_request":
@@ -4604,6 +4606,17 @@ export class Session {
         },
       });
     }
+  }
+
+  private async handleReloadAgentIfIdle(
+    msg: Extract<SessionInboundMessage, { type: "agent.session.reload_if_idle.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    const snapshot = await this.agentManager.reloadAgentSessionIfIdle(agentId, requestId);
+    this.emit({
+      type: "agent.session.reload_if_idle.response",
+      payload: { agentId, requestId, outcome: snapshot ? "reloaded" : "busy" },
+    });
   }
 
   private async handleRefreshAgentRequest(

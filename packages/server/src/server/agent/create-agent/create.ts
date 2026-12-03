@@ -267,6 +267,7 @@ async function resolveSessionCreateAgent(
     requestedMode: builtSessionConfig.modeId,
     featureValues: builtSessionConfig.featureValues,
     parent: null,
+    delegated: input.source?.kind === "agent-message",
     unattended: false,
   });
   const sessionConfig: AgentSessionConfig = {
@@ -418,6 +419,7 @@ async function resolveMcpProviderCreateConfig(params: {
     requestedMode: params.input.mode ?? passthroughConfig?.modeId,
     featureValues: params.input.features ?? passthroughConfig?.featureValues,
     parent: params.parentAgent,
+    delegated: params.parentAgent !== null && !params.input.detached,
     unattended: params.input.unattended ?? false,
   });
 }

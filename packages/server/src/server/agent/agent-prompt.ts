@@ -23,9 +23,10 @@ export type AgentRunController = Pick<
   | "replaceAgentRun"
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
-> & {
-  reloadAgentSession(agentId: string): Promise<unknown>;
-};
+> &
+  Partial<Pick<AgentManager, "pendingIdleReloadForPrompt">> & {
+    reloadAgentSession(agentId: string): Promise<unknown>;
+  };
 
 export interface StartAgentRunOptions {
   /** Called after selecting the run, before consuming its events. */
@@ -99,6 +100,8 @@ export async function startAgentRun(
   logger: Logger,
   options?: StartAgentRunOptions,
 ): Promise<{ disposition: PromptDispatchDisposition }> {
+  const reload = agentManager.pendingIdleReloadForPrompt?.(agentId);
+  if (reload) await reload;
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
@@ -252,14 +255,15 @@ export interface StartCreatedAgentInitialPromptParams {
  *
  * This wraps provider startup, so it MUST stay larger than the slowest provider's own
  * startup budget — otherwise it aborts a start the provider was still allowed to be
- * working on, and the provider's budget can never apply. OpenCode is the slowest today:
- * up to 30s for the server to boot (OPENCODE_SERVER_STARTUP_TIMEOUT_MS) and then a
- * session.create on the same budget, so this is deliberately set well above 30s.
+ * working on, and the provider's budget can never apply. Codex can spend up to 90s
+ * acknowledging a turn/start while a remote app-server reconnects, so this leaves a
+ * 30s transport margin above that provider budget. OpenCode's startup budget remains
+ * below this bound.
  *
  * Not derived from the provider constant on purpose: this module is provider-agnostic
  * and must not depend on a specific provider's internals.
  */
-const AGENT_RUN_START_TIMEOUT_MS = 60_000;
+const AGENT_RUN_START_TIMEOUT_MS = 120_000;
 
 export async function waitForAgentRunStartWithTimeout(
   agentManager: AgentManager,

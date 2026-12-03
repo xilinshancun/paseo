@@ -415,6 +415,7 @@ export function createViewedTimelineOwner(input: {
 }
 
 const RETRY_DELAY_MS = 1_000;
+const MAX_HIDDEN_INITIAL_CATCH_UPS = 2;
 const MAX_RETRY_DELAY_MS = 30_000;
 
 type CatchUpStatus = "running" | "complete" | "error";
@@ -479,6 +480,7 @@ function sameAgentIds(left: string[], right: string[]): boolean {
 export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): ViewedTimelineSync {
   const sources = new Map<string, string[]>();
   const catchUps = new Map<string, CatchUpState>();
+  const inFlightCatchUps = new Set<{ agentId: string }>();
   const catchUpGenerations = new Map<string, number>();
   // Authoritative fetch owed but not runnable yet: disconnected, unacknowledged, or parked.
   // Membership acknowledgement and catch-up completion drain parked requests.
@@ -614,8 +616,6 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         setVisibilityCatchUpError([agentId], error);
         ports.reportError(error);
       }
-    } finally {
-      startAcknowledgedCatchUps();
     }
   };
 
@@ -633,17 +633,22 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     cacheLoads.set(agentId, load);
   };
 
-  // Existing streams and retries continue; only initial hidden catch-ups wait.
-  const shouldWaitForVisibleCatchUp = (agentId: string) => {
-    if (!active || catchUps.has(agentId)) return false;
-    const visible = visibleAgentIds();
-    return (
-      !visible.includes(agentId) &&
-      visible.some((id) => {
-        const status = catchUps.get(id)?.status;
-        return isDesired(id) && (status === undefined || status === "running");
-      })
-    );
+  // A hidden tab can resume an entire provider session on the daemon. Limit cold
+  // loads even after the visible chats finish, and keep visible panes independent.
+  const shouldQueueInitialCatchUp = (agentId: string) => {
+    if (catchUps.has(agentId)) return false;
+    const visible = new Set(active ? visibleAgentIds() : []);
+    if (visible.has(agentId)) return false;
+    let hidden = 0;
+    for (const attempt of inFlightCatchUps) {
+      if (!visible.has(attempt.agentId)) hidden++;
+    }
+    if (hidden >= MAX_HIDDEN_INITIAL_CATCH_UPS) return true;
+    for (const id of visible) {
+      const status = catchUps.get(id)?.status;
+      if (isDesired(id) && (status === undefined || status === "running")) return true;
+    }
+    return false;
   };
 
   const startCatchUp = (
@@ -658,7 +663,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       if (request) pendingCatchUps.set(agentId, request);
       return;
     }
-    if (shouldWaitForVisibleCatchUp(agentId)) {
+    if (shouldQueueInitialCatchUp(agentId)) {
       if (request) pendingCatchUps.set(agentId, request);
       return;
     }
@@ -689,12 +694,17 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       retryDelayMs,
     });
     pendingCatchUps.delete(agentId);
+    const attempt = { agentId };
+    inFlightCatchUps.add(attempt);
     void fetchUntilCurrent(
       agentId,
       generation,
       nextRequest,
       request === undefined && nextRequest.direction === "after",
-    );
+    ).finally(() => {
+      inFlightCatchUps.delete(attempt);
+      startAcknowledgedCatchUps();
+    });
   };
 
   const startAcknowledgedCatchUps = () => {

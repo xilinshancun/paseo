@@ -7,8 +7,11 @@ import {
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
-import { useProviderSubagentStore } from "./provider-store";
+import { hydrateProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import type { SubagentRow } from "./select";
+import { getSubagentActivity, managedSubtreeIds } from "./activity";
+
+const EMPTY_PENDING_ARCHIVE_IDS = new Set<string>();
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
 
@@ -32,7 +35,39 @@ export function useArchiveFinishedSubagents({
     () =>
       createArchiveFinishedSubagents([], {
         parentAgentId,
-        getManagedSubagent: (id) => useSessionStore.getState().sessions[serverId]?.agents.get(id),
+        hydrateActivity: async () => {
+          const session = useSessionStore.getState().sessions[serverId];
+          if (!session?.client || session.serverInfo?.features?.providerSubagents !== true) return;
+          const activity = getSubagentActivity({
+            serverId,
+            agents: session.agents,
+            descriptors: useProviderSubagentStore.getState().descriptors,
+            hiddenFromTrack: useProviderSubagentStore.getState().hiddenFromTrack,
+            pendingArchiveIds: EMPTY_PENDING_ARCHIVE_IDS,
+            supported: true,
+            nestingSupported: session.serverInfo.features.providerSubagentNesting === true,
+          });
+          await hydrateProviderSubagents(
+            session.client,
+            serverId,
+            managedSubtreeIds(activity, parentAgentId),
+          );
+        },
+        getManagedSubagent: (id) => {
+          const session = useSessionStore.getState().sessions[serverId];
+          const agent = session?.agents.get(id);
+          if (!agent) return undefined;
+          const activity = getSubagentActivity({
+            serverId,
+            agents: session.agents,
+            descriptors: useProviderSubagentStore.getState().descriptors,
+            hiddenFromTrack: useProviderSubagentStore.getState().hiddenFromTrack,
+            pendingArchiveIds: EMPTY_PENDING_ARCHIVE_IDS,
+            supported: session.serverInfo?.features?.providerSubagents === true,
+            nestingSupported: session.serverInfo?.features?.providerSubagentNesting === true,
+          });
+          return { ...agent, hasActiveDescendants: activity.managed.has(id) };
+        },
         archiveManagedSubagent: (id) => archiveAgent({ serverId, agentId: id }),
         dismissProviderSubagents: (ids) => {
           useProviderSubagentStore.getState().hideFromTrack(serverId, parentAgentId, ids);

@@ -234,6 +234,10 @@ export class CodexAppServerClient {
       this.handleUnexpectedTermination(err);
     });
 
+    // A pipe write can fail before the ChildProcess emits exit. The stream
+    // emits its own error even when the transport is already being disposed.
+    child.stdin.on("error", (error) => this.terminateAfterStreamFailure(error));
+
     child.on("exit", (code, signal) => {
       const message =
         code === 0 && !signal
@@ -267,13 +271,13 @@ export class CodexAppServerClient {
     const id = this.nextId++;
     const payload: JsonRpcRequest = { id, method, params };
     const serialized = JSON.stringify(payload);
-    this.child.stdin.write(`${serialized}\n`);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Codex app-server request timed out for ${method}`));
       }, timeoutMs);
       this.pending.set(id, { method, resolve, reject, timer });
+      this.writeFrame(serialized);
     });
   }
 
@@ -290,7 +294,7 @@ export class CodexAppServerClient {
       return;
     }
     const payload: JsonRpcNotification = { method, params };
-    this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+    this.writeFrame(JSON.stringify(payload));
   }
 
   async dispose(): Promise<void> {
@@ -333,10 +337,14 @@ export class CodexAppServerClient {
     }
     // A lost notification or server request cannot be replayed. Fail the session,
     // including live turns with no pending RPC, rather than dropping a stream unit.
-    this.stdoutLineReader.close();
+    this.terminateAfterStreamFailure(failure);
+  }
+
+  private terminateAfterStreamFailure(failure: Error): void {
+    if (this.disposed) return;
     this.handleUnexpectedTermination(failure);
     void this.dispose().catch((err) => {
-      this.logger.warn({ err }, "Failed to terminate oversized Codex stdout producer");
+      this.logger.warn({ err }, "Failed to terminate Codex app-server after stream failure");
     });
   }
 
@@ -367,12 +375,25 @@ export class CodexAppServerClient {
     this.pending.clear();
   }
 
-  private writeJsonRpcResponse(response: JsonRpcResponse): void {
-    if (this.disposed || this.child.stdin.destroyed || !this.child.stdin.writable) {
+  private writeFrame(serialized: string): void {
+    if (this.disposed) return;
+    if (!this.child.stdin.writable) {
+      this.terminateAfterStreamFailure(new Error("Codex app-server stdin is not writable"));
       return;
     }
     try {
-      this.child.stdin.write(`${JSON.stringify(response)}\n`);
+      this.child.stdin.write(`${serialized}\n`);
+    } catch (error) {
+      this.terminateAfterStreamFailure(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  private writeJsonRpcResponse(response: JsonRpcResponse): void {
+    if (this.disposed) {
+      return;
+    }
+    try {
+      this.writeFrame(JSON.stringify(response));
     } catch (error) {
       this.logger.debug({ error }, "Failed to write Codex app-server JSON-RPC response");
     }

@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -8,6 +10,50 @@ import {
 import { CodexAppServerClient } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  // On POSIX, closing fd 0 while the child stays alive reproduces the SSH teardown race.
+  test.skipIf(process.platform === "win32")(
+    "isolates a broken child stdin during idle cleanup",
+    async () => {
+      const child = spawn(process.execPath, [
+        "-e",
+        'require("node:fs").closeSync(0); process.stdout.write("ready\\n"); setInterval(() => {}, 60000);',
+      ]);
+      const client = new CodexAppServerClient(child, createTestLogger());
+      const terminated = vi.fn();
+      client.setUnexpectedTerminationHandler(terminated);
+      try {
+        const exited = once(child, "exit");
+        await once(child.stdout, "data");
+        await expect(client.request("thread/loaded/list", {}, 1000)).rejects.toThrow(
+          /EPIPE|stdin is not writable/,
+        );
+        expect(client.hasPendingRequests()).toBe(false);
+        await expect(client.request("thread/read", {})).rejects.toThrow("client is closed");
+        await exited;
+        expect(terminated).toHaveBeenCalledTimes(1);
+      } finally {
+        await client.dispose();
+      }
+    },
+  );
+
+  test("rejects outstanding requests once if stdin fails before the exit event", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const terminated = vi.fn();
+    client.setUnexpectedTerminationHandler(terminated);
+    const history = client.request("thread/read", {});
+    const loaded = client.request("thread/loaded/list", {});
+    const error = new Error("write EPIPE");
+    child.stdin.emit("error", error);
+    child.emit("exit", 255, null);
+    child.stdin.emit("error", error);
+    await expect(history).rejects.toBe(error);
+    await expect(loaded).rejects.toBe(error);
+    expect(terminated).toHaveBeenCalledExactlyOnceWith(error);
+    expect(client.hasPendingRequests()).toBe(false);
+  });
+
   test("ignores non-JSON stdout lines without dropping pending requests", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());

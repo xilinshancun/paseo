@@ -632,6 +632,11 @@ describe("discovery", () => {
     expect(await provider.status?.({ launch: h.launch })).toEqual({ available: true });
   });
 
+  it("keeps a slow but responsive model catalog available", async () => {
+    const h = await harness({ AGY_TEST_MODEL_DELAY_MS: "11000" });
+    expect(await provider.status?.({ launch: h.launch })).toEqual({ available: true });
+  }, 20_000);
+
   it("parses tab-separated catalog and exposes only full access without thinking options", async () => {
     const h = await harness();
     await h.request({ type: "catalog", requestId: "catalog" });

@@ -21,7 +21,7 @@ const modes: readonly ProviderMode[] = [
 ];
 
 export async function getCatalog(launch: ProviderLaunch, cwd?: string): Promise<ProviderCatalog> {
-  const output = await probe({ launch, args: ["models"], cwd });
+  const output = await probe({ launch, args: ["models"], cwd, timeoutMs: 30_000 });
   const models: ProviderModel[] = [];
   for (const line of output.trim().split(/\r?\n/)) {
     const [id, label, ...extra] = line.split("\t");
@@ -36,7 +36,7 @@ export async function getCatalog(launch: ProviderLaunch, cwd?: string): Promise<
 
 export async function getStatus(launch: ProviderLaunch): Promise<ProviderStatus> {
   try {
-    const version = (await probe({ launch, args: ["--version"] })).trim();
+    const version = (await probe({ launch, args: ["--version"], timeoutMs: 10_000 })).trim();
     const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
     if (!match)
       return {

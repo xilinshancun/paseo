@@ -19,6 +19,8 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 if (args.includes("models")) {
+  const delay = Number(process.env.AGY_TEST_MODEL_DELAY_MS);
+  if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   if (process.env.AGY_TEST_AUTH === "missing") {
     process.stderr.write(fixture("models-unauthenticated", "stderr").join("\n"));
     process.exit(1);

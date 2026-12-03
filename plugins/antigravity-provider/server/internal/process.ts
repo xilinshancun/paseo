@@ -73,9 +73,9 @@ export function startDriver(options: DriverOptions): Driver {
   const startupDeadline = setTimeout(
     () =>
       fail(
-        new AntigravityError("Antigravity did not initialize within 30 seconds", "STARTUP_TIMEOUT"),
+        new AntigravityError("Antigravity did not initialize within 60 seconds", "STARTUP_TIMEOUT"),
       ),
-    30_000,
+    60_000,
   );
   child.stderr.on("data", (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-8192);
@@ -185,6 +185,7 @@ interface ProbeOptions {
   launch: ProviderLaunch;
   args: string[];
   cwd?: string;
+  timeoutMs: number;
 }
 export function probe(options: ProbeOptions): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -199,10 +200,15 @@ export function probe(options: ProbeOptions): Promise<string> {
     const deadline = setTimeout(() => {
       const termination = Promise.resolve(signalGroup(child, "SIGKILL"));
       void termination.then(() => {
-        reject(new AntigravityError("Antigravity discovery timed out", "PROBE_TIMEOUT"));
+        reject(
+          new AntigravityError(
+            `Antigravity ${options.args.join(" ")} timed out after ${options.timeoutMs / 1000}s`,
+            "PROBE_TIMEOUT",
+          ),
+        );
         return undefined;
       }, reject);
-    }, 10_000);
+    }, options.timeoutMs);
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString();
     });

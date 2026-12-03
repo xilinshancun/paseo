@@ -1,5 +1,7 @@
 # Model selector account switch
+
 Approved: show confirmed current account and original config in this exact model menu. Press the title to switch an existing configured Codex pool agent. Busy turns queue to the next idle boundary with cancel. An idle or paused chat changes accounts without sending a prompt. Never interrupt a running user task or resume a paused task solely to change accounts. Match the original native thread on confirmation.
+
 1. Plugin workspace: implement scoped read, select and cancel through the confirmed account pool, persisted queue, eligibility recheck, serialization with automatic recovery. Prove through focused vitest tests including restart, failover and cancellation.
 2. Paseo SDK/app: optional addModelAccountSource({read(agentId), select(agentId,accountId), cancel(agentId)}). read returns null for inapplicable agents, otherwise {origin:{id,label},current:{id,label}|null,accounts:{id,label}[],pending:{accountId,phase:"queued"|"switching"}|null,error?:string|null}. select/cancel resolve after durable acceptance. Server owns selection and expiry. No account/home credentials in UI payloads.
 3. Desktop model popover + compact model sheet share localized title and account-selection page; leave model and saved profile selection on original config. Use host + agent scoped query while open. Verify unit tests, lint, typecheck, desktop/browser and compact UI evidence where possible. Independent read-only review after integration.

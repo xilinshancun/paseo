@@ -14,6 +14,7 @@ import type {
 import { startDriver, selection, type Driver } from "./process.js";
 import { validateSelection } from "./catalog.js";
 import { PromptFiles } from "./prompt.js";
+import { readLocalHistory } from "./history.js";
 import { toolItem } from "./timeline.js";
 import { AntigravityError, diagnostic, type Frame, type Step } from "./wire.js";
 
@@ -60,8 +61,17 @@ export class Session {
     validateSelection(this.config, options.catalog());
   }
 
-  async open(requestId: string, capabilities: readonly string[]): Promise<void> {
-    await this.ensureDriver();
+  async open(
+    requestId: string,
+    capabilities: readonly string[],
+    history: "skip" | "replay",
+  ): Promise<void> {
+    const rows =
+      history === "replay" && this.conversationId
+        ? await readLocalHistory(this.conversationId, this.options.launch.env)
+        : null;
+    // Opening a local transcript needs no authenticated CLI. prompt() starts it on demand.
+    if (!rows) await this.ensureDriver();
     this.emit({
       type: "session.opened",
       requestId,
@@ -72,6 +82,8 @@ export class Session {
       cwd: this.config.cwd,
       title: this.config.title,
     });
+    for (const row of rows ?? [])
+      this.emit({ type: "timeline.item", sessionId: this.options.id, ...row });
     this.publishFullAccessNotice();
     this.publishConfig();
     this.emit({ type: "session.commands", sessionId: this.options.id, commands: [] });
@@ -232,7 +244,7 @@ export class Session {
         });
     } catch (error) {
       this.state = { type: "dormant" };
-      await driver.stop("interrupt");
+      await driver.stop("close");
       throw error;
     }
   }

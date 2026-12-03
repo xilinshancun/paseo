@@ -112,7 +112,11 @@ export function startDriver(options: DriverOptions): Driver {
         state = "ready";
         resolveReady(decoded);
       } else if (decoded.event === "result") {
-        fail(new AntigravityError(diagnostic(decoded.result.error), "STARTUP_ERROR"));
+        // The CLI has sent its terminal frame and may already be exiting. Let stop("close")
+        // reap it before cleaning up the group so the native diagnostic reaches the caller.
+        clearTimeout(startupDeadline);
+        state = "stopping";
+        rejectReady(new AntigravityError(diagnostic(decoded.result.error), "STARTUP_ERROR"));
       }
       return;
     }

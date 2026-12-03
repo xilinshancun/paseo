@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -506,6 +506,47 @@ it("defers model and mode changes until the next prompt, then respawns with vali
       error: expect.objectContaining({ code: "INVALID_MODEL" }),
     }),
   );
+});
+
+it("replays local messages and tool results without launching a signed-out CLI", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "antigravity-history-"));
+  temporary.push(home);
+  const id = "10000000-0000-4000-8000-000000000001";
+  const directory = path.join(
+    home,
+    ".gemini",
+    "antigravity-cli",
+    "brain",
+    id,
+    ".system_generated",
+    "logs",
+  );
+  await mkdir(directory, { recursive: true });
+  const timestamp = "2026-11-23T11:18:18Z";
+  const records = [
+    {
+      type: "USER_INPUT",
+      content: "<USER_REQUEST>\nOriginal question\n</USER_REQUEST>\n<ADDITIONAL_METADATA/>",
+    },
+    { type: "PLANNER_RESPONSE", tool_calls: [{ name: "read_file", args: { Path: "README.md" } }] },
+    { type: "GENERIC", content: "Original output" },
+    { type: "PLANNER_RESPONSE", content: "Original answer" },
+  ].map((record, index) =>
+    JSON.stringify({ step_index: index, status: "DONE", created_at: timestamp, ...record }),
+  );
+  await writeFile(path.join(directory, "transcript_full.jsonl"), records.join("\n"));
+  const h = await harness({ HOME: home, AGY_TEST_STARTUP: "auth" });
+  await h.open({ version: 1, data: { conversationId: id } });
+  expect(h.events.filter((event) => event.type === "timeline.item")).toMatchObject([
+    { timestamp, item: { type: "user_message", text: "Original question" } },
+    {
+      timestamp,
+      item: { type: "tool_call", name: "read_file", detail: { output: "Original output" } },
+    },
+    { timestamp, item: { type: "assistant_message", text: "Original answer" } },
+  ]);
+  expect(h.events.some((e) => e.type === "session.ready")).toBe(true);
+  expect((await h.records()).some((entry) => entry.args?.includes("--input-format"))).toBe(false);
 });
 
 it("resumes after connection close without replay or another system prefix", async () => {

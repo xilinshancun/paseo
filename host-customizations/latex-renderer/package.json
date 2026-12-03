@@ -1,0 +1,19 @@
+{
+  "name": "paseo-local-latex-render-patch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit --strict --target es2022 --module nodenext --skipLibCheck math.ts",
+    "lint": "oxlint --config ../../.oxlintrc.json math.ts patch.mjs verify.mjs",
+    "format": "oxfmt math.ts patch.mjs verify.mjs package.json",
+    "test": "node verify.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3",
+    "oxfmt": "0.46.0",
+    "oxlint": "1.61.0",
+    "playwright": "1.58.2",
+    "typescript": "5.9.3"
+  }
+}

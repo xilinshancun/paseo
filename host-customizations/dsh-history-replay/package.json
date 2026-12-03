@@ -1,0 +1,18 @@
+{
+  "name": "paseo-local-dsh-history-replay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit --allowJs --checkJs --target esnext --module nodenext --strict --skipLibCheck --types node patch.mjs register.mjs",
+    "lint": "oxlint --config ../../.oxlintrc.json patch.mjs register.mjs verify.mjs manage.mjs",
+    "format": "oxfmt patch.mjs register.mjs verify.mjs package.json manage.mjs",
+    "test": "node verify.mjs ./dsh"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "oxfmt": "^0.46.0",
+    "oxlint": "^1.61.0",
+    "typescript": "^5.9.3"
+  }
+}

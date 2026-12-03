@@ -1,0 +1,9 @@
+{
+  "id": "paseo-quick-notes",
+  "name": "Quick Notes",
+  "description": "A quick notes screen in the sidebar, saved on the daemon.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.13.2"
+  }
+}

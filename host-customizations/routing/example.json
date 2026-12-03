@@ -1,0 +1,19 @@
+{
+  "long_task": true,
+  "candidates": [
+    {
+      "provider": "first-choice",
+      "verified": true,
+      "model_available": true,
+      "permissions_match": true,
+      "remaining_percent": [90, 6]
+    },
+    {
+      "provider": "second-choice",
+      "verified": true,
+      "model_available": true,
+      "permissions_match": true,
+      "remaining_percent": [40, 35]
+    }
+  ]
+}

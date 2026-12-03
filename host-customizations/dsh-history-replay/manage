@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec env ELECTRON_RUN_AS_NODE=1 "/Applications/Paseo.app/Contents/Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper" "$patch_dir/manage.mjs" "$@"

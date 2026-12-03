@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+patch_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec env ELECTRON_RUN_AS_NODE=1 "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness" \
+  --expose-internals --import "$patch_dir/register.mjs" \
+  "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"

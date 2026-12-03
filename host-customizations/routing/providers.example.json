@@ -1,0 +1,25 @@
+{
+  "agents": {
+    "providers": {
+      "cursor": {
+        "extends": "acp",
+        "label": "Cursor",
+        "command": ["cursor-agent", "acp"]
+      },
+      "reclaude-example": {
+        "extends": "claude",
+        "label": "Claude via Reclaude",
+        "command": ["reclaude", "cli"]
+      },
+      "deepseek-example": {
+        "extends": "codex",
+        "label": "DeepSeek",
+        "env": { "CODEX_HOME": "/absolute/path/to/dedicated-codex-home" },
+        "models": [
+          { "id": "deepseek-v4-pro", "label": "DeepSeek V4 Pro", "isDefault": true },
+          { "id": "deepseek-v4-flash", "label": "DeepSeek V4 Flash" }
+        ]
+      }
+    }
+  }
+}

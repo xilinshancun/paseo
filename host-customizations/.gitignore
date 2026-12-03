@@ -1,0 +1,10 @@
+node_modules
+__pycache__/
+backup/
+dispatch.json
+.dispatch.lock
+original.js
+patched.js
+state.json
+verification.log
+*.png

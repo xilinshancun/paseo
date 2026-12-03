@@ -25,6 +25,7 @@ import {
   type PluginTimelineRendererContribution,
   type PluginTimelineTransformerContribution,
   type PluginButtonRegistration,
+  type PluginModelAccountSource,
 } from "@getpaseo/plugin/client";
 import type {
   EvaluatedPlugin,
@@ -42,6 +43,7 @@ import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
 import { parsePluginThemeContribution } from "./themes";
 
+let nextAccountSourceKey = 0;
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
 const PANEL_LOCATIONS = ["workspace", "explorer"] as const;
 const TIMELINE_ITEM_TYPES = new Set([
@@ -139,6 +141,7 @@ export function runPluginClientBundle(
     timelineTransformers: [],
     timelineRenderers: [],
   };
+  const modelAccountSources: { key: number; source: PluginModelAccountSource }[] = [];
   const surfaceIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
   const sidebarItemIds: Record<PluginSidebarSection, Set<string>> = {
@@ -497,6 +500,18 @@ export function runPluginClientBundle(
         timelineRendererIds.delete(rendererId),
       );
     },
+    addModelAccountSource(source) {
+      if (stopped) throw new Error("Plugin has stopped");
+      if (modelAccountSources.length)
+        throw new Error("Plugin already registered a model account source");
+      if (
+        !source ||
+        [source.read, source.select, source.cancel].some((method) => typeof method !== "function")
+      ) {
+        throw new Error("Invalid model account source");
+      }
+      return register(modelAccountSources, { key: ++nextAccountSourceKey, source }, () => {});
+    },
     addComposerPill(contribution) {
       if (stopped) throw new Error("Plugin has stopped");
       return trackButton(runtime.addComposerPill(contribution));
@@ -589,6 +604,7 @@ export function runPluginClientBundle(
     commandCenterItems: collector.commandCenterItems,
     clientSlashCommands: collector.clientSlashCommands,
     attachmentSources: collector.attachmentSources,
+    modelAccountSources,
     themes: collector.themes,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,

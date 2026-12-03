@@ -467,6 +467,65 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   return new Session(sessionOptions);
 }
 
+test("guarded reload responds to the calling request without opening or interrupting a busy agent", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const reloadAgentSessionIfIdle = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ id: "agent-1" });
+  const session = createSessionForTest({ messages, agentManager: { reloadAgentSessionIfIdle } });
+  for (const outcome of ["busy", "reloaded"]) {
+    const requestId = "guard-" + outcome;
+    await session.handleMessage({
+      type: "agent.session.reload_if_idle.request",
+      agentId: "agent-1",
+      requestId,
+    });
+    expect(reloadAgentSessionIfIdle).toHaveBeenCalledWith("agent-1", requestId);
+    expect(messages).toContainEqual({
+      type: "agent.session.reload_if_idle.response",
+      payload: { agentId: "agent-1", requestId, outcome },
+    });
+  }
+});
+
+test("guarded reload sends a provider failure as an rpc_error to its requesting socket", async () => {
+  const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+  const session = createSessionForTest({
+    targetedMessages,
+    agentManager: {
+      reloadAgentSessionIfIdle: vi
+        .fn()
+        .mockRejectedValue(new Error("target could not resume the thread")),
+    },
+  });
+  const source = {};
+  const otherSocket = {};
+  session.updateClientCapabilities({ owned_subscriptions: true }, source);
+  session.updateClientCapabilities({ owned_subscriptions: true }, otherSocket);
+  const request = {
+    type: "agent.session.reload_if_idle.request",
+    agentId: "agent-1",
+    requestId: "switch-failed",
+  } as const;
+  await session.handleMessage(request, source);
+  expect(targetedMessages.filter(({ message }) => message.type === "rpc_error")).toEqual([
+    {
+      source,
+      message: {
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: request.type,
+          code: "handler_error",
+          error: "Request failed: target could not resume the thread",
+        },
+      },
+    },
+  ]);
+  expect(targetedMessages.some((item) => item.source === otherSocket)).toBe(false);
+});
+
 test("routes host-scoped agent skills requests through the daemon owner", async () => {
   const messages: SessionOutboundMessage[] = [];
   const status = {

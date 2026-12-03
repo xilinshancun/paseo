@@ -173,6 +173,27 @@ interface PluginClientContextAliases {
   addSidebarItem(contribution: PluginSidebarContribution<PluginText>): PluginCleanup;
 }
 
+export interface PluginModelAccount {
+  id: string;
+  label: string;
+}
+
+export interface PluginModelAccountState {
+  origin: PluginModelAccount;
+  current: PluginModelAccount | null;
+  canSwitch?: boolean;
+  accounts: PluginModelAccount[];
+  pending: { accountId: string; phase: "queued" | "switching" } | null;
+  error?: string | null;
+}
+
+export interface PluginModelAccountSource {
+  /** Return null for an agent outside this source. Only a confirmed account belongs in current. */
+  read(agentId: string): Promise<PluginModelAccountState | null>;
+  select(agentId: string, accountId: string): Promise<void>;
+  cancel(agentId: string): Promise<void>;
+}
+
 export interface PluginClientContext extends PluginCommandCapabilities, PluginClientContextAliases {
   readonly i18n: import("./translations.js").PluginI18n;
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
@@ -196,6 +217,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
+  addModelAccountSource?(source: PluginModelAccountSource): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;

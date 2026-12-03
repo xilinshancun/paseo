@@ -61,7 +61,18 @@ function Details({ workspaceId, theme, layout, close }) {
 export default function contribute(client) {
   const workspaceId = ${JSON.stringify(workspaceId)};
   const agentId = ${JSON.stringify(agentId)};
-  const registrations = [];
+  const accounts = ["E", "F", "D"].map(label => ({id: label, label}));
+  let current = accounts[1], pending = null;
+  const account = client.addModelAccountSource({
+    async read(id) { return id === agentId ? { origin: accounts[0], current, accounts, pending } : null; },
+    async select(id, target) {
+      if (id !== agentId) throw Error("Wrong agent");
+      if (target === "D") pending = {accountId: target, phase: "queued"};
+      else { current = accounts.find(a => a.id === target); pending = null; }
+    },
+    async cancel(id) { if (id !== agentId) throw Error("Wrong agent"); pending = null; },
+  });
+  const registrations = [{ remove: account }];
   let finish = () => {};
   let finishReview = () => {};
   let attempts = 0;
@@ -280,6 +291,7 @@ export async function withButtonShowcase(
     useCompactWorkspaceMenu(): Promise<void>;
     hideAndUnloadOpenButtons(): Promise<void>;
     verifyObservationLifetime(): Promise<void>;
+    verifyModelAccounts(): Promise<void>;
   }) => Promise<void>,
 ) {
   const released = new Set<string>();
@@ -308,6 +320,46 @@ export async function withButtonShowcase(
     await expect(page.getByRole("button", { name: "Run review", exact: true })).toBeVisible();
 
     await run({
+      async verifyModelAccounts() {
+        for (const [layout, viewport] of [
+          ["desktop", WIDE],
+          ["compact", COMPACT],
+        ] as const) {
+          await page.setViewportSize(viewport);
+          await page
+            .getByTestId("combined-model-selector")
+            .filter({ visible: true })
+            .first()
+            .click();
+          const title = page.getByTestId("model-account-trigger").filter({ visible: true }).first();
+          await expect(title).toHaveText(/Current account F · Original configuration E/);
+          await page.screenshot({ path: test.info().outputPath(layout + "-model-account.png") });
+          await title.click();
+          await page
+            .getByTestId("model-account-option-D")
+            .filter({ visible: true })
+            .first()
+            .click();
+          await expect(
+            page.getByText("Switch to D after this turn", { exact: true }),
+          ).toBeVisible();
+          await page.screenshot({ path: test.info().outputPath(layout + "-account-queue.png") });
+          await page.getByTestId("model-account-cancel").filter({ visible: true }).first().click();
+          await expect(page.getByTestId("model-account-cancel")).toHaveCount(0);
+          if (layout === "compact") {
+            await page
+              .getByTestId("model-account-option-E")
+              .filter({ visible: true })
+              .first()
+              .click();
+          }
+          await page.getByTestId("sheet-header-back").filter({ visible: true }).first().click();
+          await expect(title).toHaveText(
+            layout === "compact" ? "Current account E" : /Current account F/,
+          );
+          if (layout === "desktop") await page.keyboard.press("Escape");
+        }
+      },
       verifyObservationLifetime: () =>
         test.step("closing and crashing content release its owner while sibling buttons and app remain live", async () => {
           await press(page, "Header status");

@@ -22,3 +22,10 @@ test("plugin tooltips and menu labels follow app language with a panel draft ope
   test.setTimeout(180_000);
   await verifyPluginToolTranslations(page, info);
 });
+
+test("the model menu shows the confirmed account and supports switching and canceling", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await withButtonShowcase(page, (buttons) => buttons.verifyModelAccounts());
+});

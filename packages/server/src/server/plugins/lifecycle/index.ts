@@ -99,6 +99,7 @@ const beforeSchemas = {
       provider: z.string(),
       cwd: z.string(),
       reason: z.enum(["create", "resume", "refresh", "import"]),
+      reloadRequestId: z.string().optional(),
       purpose: z.enum(["interactive", "history"]),
       title: z.string().nullable(),
       labels: z.record(z.string(), z.string()),
@@ -227,6 +228,7 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
       previous.provider !== next.provider ||
       previous.cwd !== next.cwd ||
       previous.reason !== next.reason ||
+      previous.reloadRequestId !== next.reloadRequestId ||
       previous.purpose !== next.purpose ||
       previous.title !== next.title ||
       !isDeepStrictEqual(previous.labels, next.labels)

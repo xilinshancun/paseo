@@ -76,6 +76,8 @@ export interface PluginSessionOpenRequest {
   provider: string;
   cwd: string;
   reason: "create" | "resume" | "refresh" | "import";
+  /** Correlates a guarded refresh with the caller that requested this launch. */
+  reloadRequestId?: string;
   purpose: "interactive" | "history";
   readonly title: string | null;
   readonly labels: Readonly<Record<string, string>>;

@@ -13,6 +13,7 @@ import { AgentControlTrigger } from "@/composer/agent-controls/control";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { resolveModelSheetOpening } from "@/composer/agent-controls/model-sheet-flow";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import { useModelAccountMenu } from "@/plugins/model-account-menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 
@@ -40,6 +41,7 @@ interface CompactModelSheetProps {
   onRetryProvider?: (provider: AgentProvider) => void;
   isRetryingProvider?: boolean;
   disabled?: boolean;
+  agentId?: string;
   serverId?: string | null;
   glyphSize: number;
   canSwitchProvider: boolean;
@@ -92,6 +94,7 @@ export function CompactModelSheet({
   onRetryProvider,
   isRetryingProvider = false,
   disabled = false,
+  agentId,
   serverId = null,
   glyphSize,
   canSwitchProvider,
@@ -129,6 +132,20 @@ export function CompactModelSheet({
     profiles,
     serverId,
   });
+  const accountMenu = useModelAccountMenu(
+    serverId,
+    agentId,
+    isOpen && !isModelBrowserOpen,
+    rootBrowser,
+  );
+  const browserAccountMenu = useModelAccountMenu(
+    serverId,
+    agentId,
+    isModelBrowserOpen,
+    modelBrowser,
+  );
+  const { reset: resetAccountMenu } = accountMenu;
+  const { reset: resetBrowserAccountMenu } = browserAccountMenu;
   const ModelIcon = useProviderIcon(selectedProvider, serverId);
   const hasSelectedProvider = selectedProvider.trim().length > 0;
   const rootHeader = useMemo(
@@ -158,8 +175,10 @@ export function CompactModelSheet({
     setIsOpen(false);
     rootBrowser.reset();
     modelBrowser.reset();
+    resetAccountMenu();
+    resetBrowserAccountMenu();
     onClose?.();
-  }, [modelBrowser, onClose, rootBrowser]);
+  }, [modelBrowser, onClose, rootBrowser, resetAccountMenu, resetBrowserAccountMenu]);
 
   const handleSearchSelect = useCallback(
     (provider: string, modelId: string) => {
@@ -188,7 +207,8 @@ export function CompactModelSheet({
   const closeModelBrowser = useCallback(() => {
     setIsModelBrowserOpen(false);
     modelBrowser.reset();
-  }, [modelBrowser]);
+    resetBrowserAccountMenu();
+  }, [modelBrowser, resetBrowserAccountMenu]);
 
   const handleBrowserSelect = useCallback(
     (provider: string, modelId: string) => {
@@ -293,7 +313,7 @@ export function CompactModelSheet({
       </ComboboxTrigger>
 
       <AdaptiveModalSheet
-        header={rootHeader}
+        header={accountMenu.header(rootHeader)}
         visible={isOpen}
         onClose={close}
         snapPoints={SNAP_POINTS}
@@ -308,19 +328,21 @@ export function CompactModelSheet({
           ]}
           testID="agent-controls-model-viewport"
         >
-          <ModelBrowser
-            state={rootBrowser}
-            onSelect={usesBottomSheet ? handleSearchSelect : handleDesktopSelect}
-            onApplyProfile={handleApplyProfile}
-            onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
-            onCreateProfile={profileActions.create}
-            onEditProfile={profileActions.edit}
-            onRetryProvider={onRetryProvider}
-            isRetryingProvider={isRetryingProvider}
-            scrolling={modelBrowserScrolling}
-            searchAllOnFocus={usesBottomSheet}
-            rootBrowseContent={usesBottomSheet ? mobileRootContent : undefined}
-          />
+          {accountMenu.body ?? (
+            <ModelBrowser
+              state={rootBrowser}
+              onSelect={usesBottomSheet ? handleSearchSelect : handleDesktopSelect}
+              onApplyProfile={handleApplyProfile}
+              onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
+              onCreateProfile={profileActions.create}
+              onEditProfile={profileActions.edit}
+              onRetryProvider={onRetryProvider}
+              isRetryingProvider={isRetryingProvider}
+              scrolling={modelBrowserScrolling}
+              searchAllOnFocus={usesBottomSheet}
+              rootBrowseContent={usesBottomSheet ? mobileRootContent : undefined}
+            />
+          )}
         </View>
         {!usesBottomSheet ? (
           <>
@@ -340,7 +362,7 @@ export function CompactModelSheet({
 
       {usesBottomSheet ? (
         <AdaptiveModalSheet
-          header={modelBrowser.header}
+          header={browserAccountMenu.header(modelBrowser.header)}
           visible={isModelBrowserOpen}
           onClose={closeModelBrowser}
           snapPoints={SNAP_POINTS}
@@ -353,18 +375,20 @@ export function CompactModelSheet({
             style={[styles.modelViewport, styles.flexibleModelViewport]}
             testID="agent-controls-model-browser-viewport"
           >
-            <ModelBrowser
-              state={modelBrowser}
-              onSelect={handleBrowserSelect}
-              onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
-              onCreateProfile={profileActions.create}
-              onEditProfile={profileActions.edit}
-              onRetryProvider={onRetryProvider}
-              isRetryingProvider={isRetryingProvider}
-              scrolling={modelBrowserScrolling}
-              searchAllOnFocus
-              showProfilesSection={false}
-            />
+            {browserAccountMenu.body ?? (
+              <ModelBrowser
+                state={modelBrowser}
+                onSelect={handleBrowserSelect}
+                onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
+                onCreateProfile={profileActions.create}
+                onEditProfile={profileActions.edit}
+                onRetryProvider={onRetryProvider}
+                isRetryingProvider={isRetryingProvider}
+                scrolling={modelBrowserScrolling}
+                searchAllOnFocus
+                showProfilesSection={false}
+              />
+            )}
           </View>
         </AdaptiveModalSheet>
       ) : null}

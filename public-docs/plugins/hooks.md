@@ -286,6 +286,7 @@ Receives `{ request }`; only `env`, `tools`, and `mcpServers` may change, for th
 | `labels`      | Read-only string map; creation labels on create, stored labels on resume.                                               |
 | `tools`       | Editable `AgentToolDefinition[]`, local to this plugin. See [Attach tools to agents](#attach-tools-to-agents).          |
 | `mcpServers`  | Editable launch-only server map, local to this plugin. See [Inject MCP servers](#inject-mcp-servers).                   |
+| `reloadRequestId` | Guarded refresh correlation ID, present only for the idle-only reload. |
 | `reason`      | `create`, `resume`, `refresh`, `import`                                                                                 |
 | `purpose`     | `interactive`, `history`                                                                                                |
 | `env`         | Launch override map; excludes the daemon's inherited environment. Replace the map to add, replace, or remove overrides. |

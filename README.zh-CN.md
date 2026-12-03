@@ -53,6 +53,8 @@
 - **跨设备：** 支持 iOS、Android、桌面端、Web 和 CLI。在桌前开始工作，用手机查看进度，也可以从终端脚本化操作。
 - **隐私优先：** Paseo 没有遥测、追踪，也不会强制登录。
 
+本 fork 的主机工具、源码快照和上游修复见[本地定制索引](docs/local-customizations.zh-CN.md)。
+
 ## 赞助商
 
 <!-- Sponsors: one cell per sponsor in the order of packages/website/src/data/sponsors.ts, then "become a sponsor" cells up to three. -->

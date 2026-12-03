@@ -26,6 +26,10 @@ interface PendingAgentInitialization {
 
 const pendingAgentInitializations = new Map<string, PendingAgentInitialization>();
 
+export function isAgentLoading(agentId: string): boolean {
+  return pendingAgentInitializations.has(agentId);
+}
+
 export type AgentLoaderManager = Pick<
   AgentManager,
   | "createAgent"
@@ -94,6 +98,9 @@ export async function ensureAgentLoaded(
     laterInflight.options.broadcastTimeline ||= deps.broadcastTimeline === true;
     return laterInflight.promise;
   }
+
+  const openedWhileWaiting = deps.agentManager.getAgent(agentId);
+  if (openedWhileWaiting) return openedWhileWaiting;
 
   const pendingOptions = {
     broadcastTimeline: deps.broadcastTimeline === true,

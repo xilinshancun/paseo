@@ -23,9 +23,10 @@ export type AgentRunController = Pick<
   | "replaceAgentRun"
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
-> & {
-  reloadAgentSession(agentId: string): Promise<unknown>;
-};
+> &
+  Partial<Pick<AgentManager, "getPendingIdleReload">> & {
+    reloadAgentSession(agentId: string): Promise<unknown>;
+  };
 
 export interface StartAgentRunOptions {
   /** Called after selecting the run, before consuming its events. */
@@ -99,6 +100,8 @@ export async function startAgentRun(
   logger: Logger,
   options?: StartAgentRunOptions,
 ): Promise<{ disposition: PromptDispatchDisposition }> {
+  const reload = agentManager.getPendingIdleReload?.(agentId);
+  if (reload) await reload;
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {

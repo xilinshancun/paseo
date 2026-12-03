@@ -2763,10 +2763,6 @@ export class Session {
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
         return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
-      case "project.rename.request":
-        return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
-      case "project.icon.set.request":
-        return this.handleProjectIconSetRequest(msg);
       case "send_agent_message_request":
         return this.handleSendAgentMessageRequest(msg);
       case "wait_for_finish_request":
@@ -2777,6 +2773,8 @@ export class Session {
         return this.handleResumeAgentRequest(msg);
       case "import_agent_request":
         return this.handleImportAgentRequest(msg);
+      case "agent.session.reload_if_idle.request":
+        return this.handleReloadAgentIfIdle(msg);
       case "refresh_agent_request":
         return this.handleRefreshAgentRequest(msg);
       case "cancel_agent_request":
@@ -2930,6 +2928,10 @@ export class Session {
         return this.handleLegacyOpenInEditorRequest(msg);
       case "open_project_request":
         return this.handleOpenProjectRequest(msg);
+      case "project.rename.request":
+        return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
+      case "project.icon.set.request":
+        return this.handleProjectIconSetRequest(msg);
       case "project.add.request":
         return this.handleProjectAddRequest(msg);
       case "project.create_directory.request":
@@ -4604,6 +4606,17 @@ export class Session {
         },
       });
     }
+  }
+
+  private async handleReloadAgentIfIdle(
+    msg: Extract<SessionInboundMessage, { type: "agent.session.reload_if_idle.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    const snapshot = await this.agentManager.reloadAgentSessionIfIdle(agentId, requestId);
+    this.emit({
+      type: "agent.session.reload_if_idle.response",
+      payload: { agentId, requestId, outcome: snapshot ? "reloaded" : "busy" },
+    });
   }
 
   private async handleRefreshAgentRequest(

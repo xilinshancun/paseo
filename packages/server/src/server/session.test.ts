@@ -444,6 +444,28 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   return new Session(sessionOptions);
 }
 
+test("guarded reload responds to the calling request without opening or interrupting a busy agent", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const reloadAgentSessionIfIdle = vi
+    .fn()
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ id: "agent-1" });
+  const session = createSessionForTest({ messages, agentManager: { reloadAgentSessionIfIdle } });
+  for (const outcome of ["busy", "reloaded"]) {
+    const requestId = "guard-" + outcome;
+    await session.handleMessage({
+      type: "agent.session.reload_if_idle.request",
+      agentId: "agent-1",
+      requestId,
+    });
+    expect(reloadAgentSessionIfIdle).toHaveBeenCalledWith("agent-1", requestId);
+    expect(messages).toContainEqual({
+      type: "agent.session.reload_if_idle.response",
+      payload: { agentId: "agent-1", requestId, outcome },
+    });
+  }
+});
+
 test("routes host-scoped agent skills requests through the daemon owner", async () => {
   const messages: SessionOutboundMessage[] = [];
   const status = {

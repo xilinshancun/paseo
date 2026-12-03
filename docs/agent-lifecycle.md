@@ -25,6 +25,10 @@ Reload releases the old runtime before resuming its durable session: an idle pro
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
 replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
 
+Use `agent.session.reload_if_idle.request` for changes that can wait until a turn finishes. It
+returns `busy` while a turn, permission request, or lifecycle operation owns the agent. Once the
+reload starts, incoming prompts wait for the replacement. Archived agents stay archived.
+
 Idle agents remain resident indefinitely. Runtime closure happens only through an explicit lifecycle
 action such as archive, replacement, reload, workspace teardown, or daemon shutdown.
 

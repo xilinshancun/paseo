@@ -8041,8 +8041,9 @@ test.each([
   { accepted: false, error: "authentication failed", expectedError: "authentication failed" },
   { accepted: false, error: "connection lost", canceled: true, expectedError: "connection lost" },
 ])(
-  "distinguishes a canceled send from acceptance and errors: %j",
+  "preserves the send result after a cold restore and slow run start: %j",
   async ({ expected, expectedError, ...payload }) => {
+    useHeartbeatClock();
     const transport = createMockTransport();
     const client = new DaemonClient({
       url: "ws://test",
@@ -8059,6 +8060,8 @@ test.each([
     const assertion = expectedError
       ? expect(send).rejects.toThrow(expectedError)
       : expect(send).resolves.toEqual(expected);
+    // A cold restore can precede the daemon's entire 120-second run-start wait.
+    vi.advanceTimersByTime(17_000 + 120_000);
     transport.triggerMessage(
       wrapSessionMessage({
         type: "send_agent_message_response",

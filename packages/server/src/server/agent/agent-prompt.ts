@@ -244,19 +244,8 @@ export interface StartCreatedAgentInitialPromptParams {
   logger: Logger;
 }
 
-/**
- * Outer bound on a run reaching "started" after dispatch.
- *
- * This wraps provider startup, so it MUST stay larger than the slowest provider's own
- * startup budget — otherwise it aborts a start the provider was still allowed to be
- * working on, and the provider's budget can never apply. OpenCode is the slowest today:
- * up to 30s for the server to boot (OPENCODE_SERVER_STARTUP_TIMEOUT_MS) and then a
- * session.create on the same budget, so this is deliberately set well above 30s.
- *
- * Not derived from the provider constant on purpose: this module is provider-agnostic
- * and must not depend on a specific provider's internals.
- */
-const AGENT_RUN_START_TIMEOUT_MS = 60_000;
+// Remote Codex sessions may restore the thread before spending up to 90s on turn/start.
+const AGENT_RUN_START_TIMEOUT_MS = 120_000;
 
 export async function waitForAgentRunStartWithTimeout(
   agentManager: AgentManager,

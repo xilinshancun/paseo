@@ -1,0 +1,7 @@
+{
+  "ssh_host": "devbox",
+  "local_agy": "agy",
+  "remote_agy": ".local/bin/agy",
+  "remote_helper": ".local/share/paseo-agy-metadata/linux_host.py",
+  "remote_sshfs": "sshfs"
+}
